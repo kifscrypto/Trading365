@@ -30,6 +30,7 @@ export interface KimiTool {
 
 interface KimiChatCompletion {
   choices: {
+    finish_reason?: string
     message: {
       content: string | null
       tool_calls?: { function: { name: string; arguments: string } }[]
@@ -89,13 +90,12 @@ export async function kimiChat(messages: KimiMessage[], opts: KimiChatOptions): 
 }
 
 // Non-streaming completion with a single forced tool call. Returns the tool's
-// parsed arguments, plus any plain-text content (for callers that fall back to
-// treating a text answer as the result).
+// parsed arguments and the completion finish reason for output validation.
 export async function kimiChatToolCall(
   messages: KimiMessage[],
   tool: KimiTool,
   opts: { maxTokens: number }
-): Promise<{ args: Record<string, unknown> | null; text: string }> {
+): Promise<{ args: Record<string, unknown> | null; finishReason: string }> {
   const res = await postChat({
     model: getModel(),
     messages,
@@ -104,11 +104,23 @@ export async function kimiChatToolCall(
     tool_choice: { type: 'function', function: { name: tool.name } },
   })
   const data = (await res.json()) as KimiChatCompletion
-  const message = data.choices[0]?.message
+  const choice = data.choices[0]
+  const message = choice?.message
+  const finishReason = choice?.finish_reason ?? ''
   const call = message?.tool_calls?.[0]
+  let args: Record<string, unknown> | null = null
+  if (call) {
+    try {
+      args = JSON.parse(call.function.arguments) as Record<string, unknown>
+    } catch {
+      if (finishReason !== 'length') {
+        throw new Error('AI returned malformed structured edits. No changes were applied.')
+      }
+    }
+  }
   return {
-    args: call ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : null,
-    text: message?.content ?? '',
+    args,
+    finishReason,
   }
 }
 

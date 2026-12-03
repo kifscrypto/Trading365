@@ -4,6 +4,13 @@ import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { categories } from '@/lib/data/categories'
 import TipTapEditor from '@/components/admin/tiptap-editor'
+import { mergeAiArticleState, type AiArticleEdits, type AiArticleState } from '@/lib/ai-edit'
+
+type AiEditProposal = {
+  edits: AiArticleEdits
+  changedFields: string[]
+  wordCounts: { before: number; after: number }
+}
 
 const ALL_LOCALES = [
   { code: 'es', name: 'Spanish', flag: '🇪🇸' },
@@ -59,9 +66,12 @@ export default function AdminPage() {
   const [healthFormat, setHealthFormat] = useState<'html' | 'markdown' | null>(null)
 
   const [editPrompt, setEditPrompt] = useState('')
+  const [editMode, setEditMode] = useState<'targeted' | 'expand'>('targeted')
   const [editPrompting, setEditPrompting] = useState(false)
   const [editPromptError, setEditPromptError] = useState('')
-  const [editPromptDone, setEditPromptDone] = useState(false)
+  const [editPromptStatus, setEditPromptStatus] = useState('')
+  const [editProposal, setEditProposal] = useState<AiEditProposal | null>(null)
+  const [aiEditUndo, setAiEditUndo] = useState<AiArticleState | null>(null)
   // Featured-image prompt regeneration (Higgsfield prompt → generate → upload)
   const [imgPrompt, setImgPrompt] = useState('')
   const [imgPromptLoading, setImgPromptLoading] = useState(false)
@@ -522,7 +532,8 @@ export default function AdminPage() {
     if (!editPrompt.trim() || !formData.content.trim()) return
     setEditPrompting(true)
     setEditPromptError('')
-    setEditPromptDone(false)
+    setEditPromptStatus('')
+    setEditProposal(null)
     try {
       const res = await fetch('/api/admin/edit-with-prompt', {
         method: 'POST',
@@ -530,6 +541,7 @@ export default function AdminPage() {
         body: JSON.stringify({
           content: formData.content,
           prompt: editPrompt,
+          mode: editMode,
           title: formData.title,
           excerpt: formData.excerpt,
           meta_title: formData.meta_title,
@@ -542,26 +554,59 @@ export default function AdminPage() {
       })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error ?? 'Edit failed')
-      // Apply only the fields the model changed (body, excerpt, SEO, pros/cons, faqs).
-      const e = json.edits ?? (typeof json.content === 'string' ? { content: json.content } : {})
-      setFormData(prev => ({
-        ...prev,
-        content: typeof e.content === 'string' ? e.content : prev.content,
-        excerpt: typeof e.excerpt === 'string' ? e.excerpt : prev.excerpt,
-        meta_title: typeof e.meta_title === 'string' ? e.meta_title : prev.meta_title,
-        meta_description: typeof e.meta_description === 'string' ? e.meta_description : prev.meta_description,
-        meta_keywords: typeof e.meta_keywords === 'string' ? e.meta_keywords : prev.meta_keywords,
-      }))
-      if (Array.isArray(e.pros)) setPros(e.pros)
-      if (Array.isArray(e.cons)) setCons(e.cons)
-      if (Array.isArray(e.faqs)) setFaqs(e.faqs)
-      setEditPromptDone(true)
-      setEditPrompt('')
+      setEditProposal(json)
     } catch (err: any) {
       setEditPromptError(err.message ?? 'Edit failed')
     } finally {
       setEditPrompting(false)
     }
+  }
+
+  function applyEditProposal() {
+    if (!editProposal) return
+    const current: AiArticleState = {
+      content: formData.content,
+      excerpt: formData.excerpt,
+      meta_title: formData.meta_title,
+      meta_description: formData.meta_description,
+      meta_keywords: formData.meta_keywords,
+      pros,
+      cons,
+      faqs,
+    }
+    const next = mergeAiArticleState(current, editProposal.edits)
+    setAiEditUndo(current)
+    setFormData(prev => ({
+      ...prev,
+      content: next.content,
+      excerpt: next.excerpt,
+      meta_title: next.meta_title,
+      meta_description: next.meta_description,
+      meta_keywords: next.meta_keywords,
+    }))
+    setPros(next.pros)
+    setCons(next.cons)
+    setFaqs(next.faqs)
+    setEditProposal(null)
+    setEditPrompt('')
+    setEditPromptStatus('AI proposal applied to the editor. Review it, then click Update Article to save.')
+  }
+
+  function undoAiEdit() {
+    if (!aiEditUndo) return
+    setFormData(prev => ({
+      ...prev,
+      content: aiEditUndo.content,
+      excerpt: aiEditUndo.excerpt,
+      meta_title: aiEditUndo.meta_title,
+      meta_description: aiEditUndo.meta_description,
+      meta_keywords: aiEditUndo.meta_keywords,
+    }))
+    setPros(aiEditUndo.pros)
+    setCons(aiEditUndo.cons)
+    setFaqs(aiEditUndo.faqs)
+    setAiEditUndo(null)
+    setEditPromptStatus('Restored the article from before the last AI edit. Click Update Article to save the restoration.')
   }
 
   async function regenerateImagePrompt() {
@@ -593,7 +638,9 @@ export default function AdminPage() {
     setHealthFixed(null)
     setEditPrompt('')
     setEditPromptError('')
-    setEditPromptDone(false)
+    setEditPromptStatus('')
+    setEditProposal(null)
+    setAiEditUndo(null)
     setThumbnailPreview(article.thumbnail || '')
     setFormData({
       title: article.title,
@@ -1027,20 +1074,59 @@ export default function AdminPage() {
             {/* AI Prompt Editor */}
             {editingArticle && (
               <div className="border-t border-zinc-700 pt-4">
-                <p className="text-sm font-semibold text-zinc-300 mb-3">Edit with AI Prompt</p>
+                <label htmlFor="ai-article-prompt" className="block text-sm font-semibold text-zinc-300 mb-3">
+                  Edit with AI Prompt
+                </label>
+                <fieldset className="mb-3">
+                  <legend className="text-xs text-zinc-400 mb-2">Editing mode</legend>
+                  <div className="flex flex-wrap gap-4 text-sm">
+                    <label className="flex items-center gap-2 text-zinc-300">
+                      <input
+                        type="radio"
+                        name="ai-edit-mode"
+                        value="targeted"
+                        checked={editMode === 'targeted'}
+                        onChange={() => setEditMode('targeted')}
+                        disabled={editPrompting}
+                        className="accent-violet-600"
+                      />
+                      Targeted edit
+                    </label>
+                    <label className="flex items-center gap-2 text-zinc-300">
+                      <input
+                        type="radio"
+                        name="ai-edit-mode"
+                        value="expand"
+                        checked={editMode === 'expand'}
+                        onChange={() => setEditMode('expand')}
+                        disabled={editPrompting}
+                        className="accent-violet-600"
+                      />
+                      Expand &amp; add depth
+                    </label>
+                  </div>
+                  <p className="mt-1.5 text-xs text-zinc-500">
+                    {editMode === 'expand'
+                      ? 'Adds substantive explanations, examples, comparisons, and trade-offs without inventing facts or experience.'
+                      : 'Makes only the change described in your prompt.'}
+                  </p>
+                </fieldset>
                 <textarea
+                  id="ai-article-prompt"
+                  name="ai-article-prompt"
                   value={editPrompt}
-                  onChange={(e) => { setEditPrompt(e.target.value); setEditPromptDone(false) }}
+                  onChange={(e) => { setEditPrompt(e.target.value); setEditPromptStatus(''); setEditPromptError('') }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault()
                       handleEditWithPrompt()
                     }
                   }}
-                  rows={3}
-                  placeholder="e.g. Rewrite the introduction to be more engaging, Fix the conclusion paragraph, Add a sentence about risk management after the second paragraph…"
+                  rows={4}
+                  placeholder="e.g. Expand the fees section with practical examples and explain the trade-offs for high-volume traders…"
                   disabled={editPrompting}
-                  className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-500 placeholder:text-zinc-500 text-sm disabled:opacity-50 resize-none mb-2"
+                  aria-describedby="ai-prompt-help"
+                  className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-500 placeholder:text-zinc-500 text-sm disabled:opacity-50 resize-y mb-2"
                 />
                 <div className="flex items-center gap-3">
                   <button
@@ -1049,17 +1135,58 @@ export default function AdminPage() {
                     disabled={editPrompting || !editPrompt.trim() || !formData.content.trim()}
                     className="px-4 py-1.5 bg-violet-700 text-white rounded-lg hover:bg-violet-600 text-sm font-semibold disabled:opacity-50"
                   >
-                    {editPrompting ? 'Applying…' : 'Apply'}
+                    {editPrompting ? 'Generating…' : 'Generate proposal'}
                   </button>
-                  <span className="text-xs text-zinc-600">Ctrl+Enter to apply</span>
+                  <span id="ai-prompt-help" className="text-xs text-zinc-600">Ctrl+Enter to generate · nothing changes until you apply it</span>
                 </div>
                 {editPromptError && (
-                  <p className="mt-2 text-xs text-red-400 px-3 py-2 bg-red-900/20 border border-red-800/40 rounded-lg">{editPromptError}</p>
+                  <p role="alert" className="mt-2 text-xs text-red-400 px-3 py-2 bg-red-900/20 border border-red-800/40 rounded-lg">{editPromptError}</p>
                 )}
-                {editPromptDone && (
-                  <p className="mt-2 text-xs text-green-400 px-3 py-2 bg-green-900/20 border border-green-800/40 rounded-lg font-medium">
-                    Done — content updated. Click &ldquo;Update Article&rdquo; to save.
-                  </p>
+                {editProposal && (
+                  <div role="region" aria-label="AI edit proposal" className="mt-3 rounded-lg border border-violet-700/60 bg-violet-950/20 p-3">
+                    <p className="text-sm font-semibold text-violet-200">Review AI proposal</p>
+                    <p className="mt-1 text-xs text-zinc-400">Nothing has been applied or saved yet.</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {editProposal.changedFields.map(field => (
+                        <span key={field} className="px-2 py-0.5 rounded bg-violet-900/50 text-violet-200 text-[11px]">
+                          {field.replaceAll('_', ' ')}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-xs text-zinc-300">
+                      Article words: {editProposal.wordCounts.before} → {editProposal.wordCounts.after}
+                      {editProposal.wordCounts.after > editProposal.wordCounts.before && (
+                        <span className="text-green-400"> (+{editProposal.wordCounts.after - editProposal.wordCounts.before})</span>
+                      )}
+                    </p>
+                    {typeof editProposal.edits.content === 'string' && (
+                      <details className="mt-2">
+                        <summary className="cursor-pointer text-xs text-violet-300 hover:text-violet-200">Preview proposed article body</summary>
+                        <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded border border-zinc-700 bg-zinc-950 p-3 font-mono text-xs text-zinc-300">{editProposal.edits.content}</pre>
+                      </details>
+                    )}
+                    <div className="mt-3 flex items-center gap-2">
+                      <button type="button" onClick={applyEditProposal} className="px-3 py-1.5 bg-violet-700 text-white rounded-lg hover:bg-violet-600 text-xs font-semibold">
+                        Apply to editor
+                      </button>
+                      <button type="button" onClick={() => setEditProposal(null)} className="px-3 py-1.5 bg-zinc-700 text-zinc-200 rounded-lg hover:bg-zinc-600 text-xs font-medium">
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {editPromptStatus && (
+                  <div role="status" className="mt-2 text-xs text-green-400 px-3 py-2 bg-green-900/20 border border-green-800/40 rounded-lg font-medium">
+                    {editPromptStatus}
+                  </div>
+                )}
+                {aiEditUndo && (
+                  <div className="mt-2 flex items-center gap-3">
+                    <button type="button" onClick={undoAiEdit} className="px-2.5 py-1 bg-zinc-700 text-zinc-100 rounded hover:bg-zinc-600 text-xs font-medium">
+                      Undo AI edit
+                    </button>
+                    <span className="text-xs text-zinc-500">Restore the fields from before the last applied proposal.</span>
+                  </div>
                 )}
               </div>
             )}

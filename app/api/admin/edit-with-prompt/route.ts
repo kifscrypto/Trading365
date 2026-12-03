@@ -1,16 +1,13 @@
 import { NextResponse } from 'next/server'
 import { verifyAdmin } from '@/lib/auth'
 import { kimiChatToolCall, type KimiTool } from '@/lib/kimi'
+import { validateAiEdit, isHtmlArticleContent } from '@/lib/ai-edit'
 
 function checkAuth(request: Request) {
   return verifyAdmin(request)
 }
 
 export const maxDuration = 300
-
-function isHtml(content: string): boolean {
-  return /<(p|div|h[1-6]|ul|ol|li|table|thead|tbody|tr|th|td|strong|em|br|blockquote|a|span|pre|code|hr|img)\b/i.test(content)
-}
 
 // Tool the model must call — guarantees parseable structured output and lets it
 // return ONLY the fields the instruction actually changed (body, pros/cons, SEO…).
@@ -51,7 +48,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json()
-    const { content, prompt } = body
+    const { content, prompt, mode = 'targeted' } = body
     const { title, excerpt, meta_title, meta_description, meta_keywords, pros, cons, faqs } = body
 
     if (!content?.trim()) {
@@ -60,11 +57,24 @@ export async function POST(request: Request) {
     if (!prompt?.trim()) {
       return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
     }
+    if (mode !== 'targeted' && mode !== 'expand') {
+      return NextResponse.json({ error: 'Invalid editing mode' }, { status: 400 })
+    }
 
-    const contentIsHtml = isHtml(content)
+    const contentIsHtml = isHtmlArticleContent(content)
     const formatNote = contentIsHtml
       ? 'The article body is HTML — preserve all HTML tags and structure, and return valid HTML.'
       : 'The article body is Markdown — preserve all Markdown syntax (headings, bold, italic, tables, lists, code blocks, horizontal rules).'
+    const modeInstructions = mode === 'expand'
+      ? `DEPTH MODE:
+- Expand the article substantively according to the instruction; do not merely make cosmetic edits.
+- Add useful explanations, mechanisms, practical implications, concrete examples, steps, comparisons, trade-offs, risks, or limitations where they serve the instruction.
+- Preserve the existing article and its links unless a change is needed for the requested expansion.
+- Add depth, not padding: no repetition, generic filler, or restating the same point in different words.
+- Never invent hands-on experience, testing, measurements, statistics, sources, or current facts. Use facts already present in the article or write qualitatively when certainty is unavailable.`
+      : `TARGETED EDIT MODE:
+- Only change what the instruction explicitly asks for. Leave every other field untouched — and OMIT unchanged fields from the tool call.
+- Preserve all content, formatting, links, and structure not covered by the instruction.`
 
     const currentFields = `CURRENT ARTICLE FIELDS
 Title: ${title ?? ''}
@@ -79,7 +89,7 @@ FAQs: ${JSON.stringify(faqs ?? [])}
 ARTICLE BODY (${contentIsHtml ? 'HTML' : 'Markdown'}):
 ${content}`
 
-    const { args, text } = await kimiChatToolCall(
+    const { args, finishReason } = await kimiChatToolCall(
       [
         {
           role: 'user',
@@ -87,30 +97,31 @@ ${content}`
 
 INSTRUCTION: ${prompt}
 
+${modeInstructions}
+
 ${formatNote}
 
 Rules:
-- Only change what the instruction explicitly asks for. Leave every other field untouched — and OMIT unchanged fields from the tool call.
 - If the instruction targets the pros/cons or the SEO meta fields, update those fields (not just the body).
 - "pros", "cons" and "faqs" are full-list replacements — include the complete updated list, not just the delta.
 - When you return "content", return the entire body in the same format, with only the requested changes applied.
+- Never abbreviate, truncate, or summarise the existing article to reduce output length.
 
 ${currentFields}`,
         },
       ],
       APPLY_EDITS_TOOL,
-      { maxTokens: 16000 }
+      { maxTokens: mode === 'expand' ? 24000 : 16000 }
     )
 
-    if (!args) {
-      // Fell back to plain text — treat it as a body edit so the feature still works.
-      if (text) {
-        return NextResponse.json({ edits: { content: text.trim() } })
-      }
-      return NextResponse.json({ error: 'No edits returned' }, { status: 500 })
-    }
-
-    return NextResponse.json({ edits: args })
+    const proposal = validateAiEdit(args, {
+      originalContent: content,
+      prompt,
+      contentIsHtml,
+      finishReason,
+      mode,
+    })
+    return NextResponse.json(proposal)
   } catch (error: any) {
     console.error('edit-with-prompt error:', error)
     return NextResponse.json({ error: error.message ?? 'Edit failed' }, { status: 500 })
