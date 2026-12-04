@@ -11,24 +11,27 @@ interface Item {
   defaultReferralLink: string
   fields: {
     bonus: FieldVal; bonusDetails: FieldVal; rating: FieldVal; leverage: FieldVal
-    tradingPairs: FieldVal; makerFee: FieldVal; kyc: FieldVal; logo: FieldVal
+    tradingPairs: FieldVal; makerFee: FieldVal; takerFee: FieldVal; kyc: FieldVal
+    founded: FieldVal; headquarters: FieldVal; minDeposit: FieldVal; withdrawalSpeed: FieldVal; logo: FieldVal
   }
 }
 type Edit = {
   bonus: string; bonusDetails: string; rating: string; leverage: string
-  tradingPairs: string; makerFee: string; kyc: boolean | null; affiliateUrl: string; logo: string
+  tradingPairs: string; makerFee: string; takerFee: string; kyc: boolean | null
+  founded: string; headquarters: string; minDeposit: string; withdrawalSpeed: string; affiliateUrl: string; logo: string
 }
 interface CustomItem {
   slug: string; name: string; logo: string; rating: string | number; makerFee: string; takerFee: string
   kyc: boolean; bonus: string; bonusAmount: string | number; bonusDetails: string; referralLink: string
   founded: string; headquarters: string; tradingPairs: string | number; leverage: string
+  minDeposit: string; withdrawalSpeed: string
   pros: string; reviewUrl: string; copyTrading: boolean
 }
 
 const BLANK: CustomItem = {
   slug: '', name: '', logo: '', rating: '', makerFee: '', takerFee: '', kyc: false, bonus: '', bonusAmount: '',
-  bonusDetails: '', referralLink: '', founded: '', headquarters: '', tradingPairs: '', leverage: '', pros: '',
-  reviewUrl: '', copyTrading: false,
+  bonusDetails: '', referralLink: '', founded: '', headquarters: '', tradingPairs: '', leverage: '',
+  minDeposit: '', withdrawalSpeed: '', pros: '', reviewUrl: '', copyTrading: false,
 }
 
 const IN = 'w-full px-3 py-1.5 bg-zinc-800 border border-zinc-700 text-zinc-100 rounded text-sm focus:outline-none focus:border-zinc-500 placeholder-zinc-600'
@@ -132,6 +135,14 @@ function CustomFields({ v, set, slugLocked }: { v: CustomItem; set: <K extends k
         <input className={IN} value={v.headquarters} onChange={e => set('headquarters', e.target.value)} placeholder="Seychelles" />
       </div>
       <div>
+        <label className={LBL} htmlFor={`custom-${v.slug || 'new'}-min-deposit`}>Min Deposit</label>
+        <input id={`custom-${v.slug || 'new'}-min-deposit`} name="minDeposit" className={IN} value={v.minDeposit} onChange={e => set('minDeposit', e.target.value)} placeholder="$0" />
+      </div>
+      <div>
+        <label className={LBL} htmlFor={`custom-${v.slug || 'new'}-withdrawal-speed`}>Withdrawal Speed</label>
+        <input id={`custom-${v.slug || 'new'}-withdrawal-speed`} name="withdrawalSpeed" className={IN} value={v.withdrawalSpeed} onChange={e => set('withdrawalSpeed', e.target.value)} placeholder="< 1 hour" />
+      </div>
+      <div>
         <label className={LBL}>Review URL <span className="text-zinc-600">(optional)</span></label>
         <input className={IN} value={v.reviewUrl} onChange={e => set('reviewUrl', e.target.value)} placeholder="/reviews/x-review" />
       </div>
@@ -187,7 +198,12 @@ export default function ExchangesAdmin() {
           leverage: String(it.fields.leverage.value ?? ''),
           tradingPairs: String(it.fields.tradingPairs.value ?? ''),
           makerFee: String(it.fields.makerFee.value ?? ''),
+          takerFee: String(it.fields.takerFee.value ?? ''),
           kyc: (it.fields.kyc.value as boolean | null) ?? null,
+          founded: String(it.fields.founded.value ?? ''),
+          headquarters: String(it.fields.headquarters.value ?? ''),
+          minDeposit: String(it.fields.minDeposit.value ?? ''),
+          withdrawalSpeed: String(it.fields.withdrawalSpeed.value ?? ''),
           affiliateUrl: it.affiliateUrl ?? '',
           logo: String(it.fields.logo?.value ?? ''),
         }
@@ -216,7 +232,9 @@ export default function ExchangesAdmin() {
         slug,
         fields: {
           bonus: ed.bonus, bonusDetails: ed.bonusDetails, rating: ed.rating, leverage: ed.leverage,
-          tradingPairs: ed.tradingPairs, makerFee: ed.makerFee, kyc: ed.kyc, logo: ed.logo,
+          tradingPairs: ed.tradingPairs, makerFee: ed.makerFee, takerFee: ed.takerFee, kyc: ed.kyc,
+          founded: ed.founded, headquarters: ed.headquarters, minDeposit: ed.minDeposit,
+          withdrawalSpeed: ed.withdrawalSpeed, logo: ed.logo,
         },
         affiliateUrl: ed.affiliateUrl,
       }),
@@ -276,7 +294,7 @@ export default function ExchangesAdmin() {
 
       <div className="px-6 py-6 max-w-3xl mx-auto">
         <p className="text-sm text-zinc-400 mb-4">
-          Edit each exchange&apos;s welcome bonus, key stats, and affiliate link. Leave a field blank to keep the built-in
+          Edit each exchange&apos;s welcome bonus, Quick Facts, and affiliate link. Leave a field blank to keep the built-in
           default (shown as the placeholder). Add a brand-new exchange with <span className="text-emerald-400">+ Add Exchange</span> —
           it renders as its own bonus box &amp; comparison row. Saves apply within a few seconds.
         </p>
@@ -386,6 +404,11 @@ export default function ExchangesAdmin() {
                           onChange={e => set(it.slug, 'makerFee', e.target.value)} />
                       </div>
                       <div>
+                        <label className={LBL} htmlFor={`exchange-${it.slug}-taker-fee`}>Taker Fee</label>
+                        <input id={`exchange-${it.slug}-taker-fee`} name="takerFee" className={IN} value={ed.takerFee} placeholder={String(it.fields.takerFee.def)}
+                          onChange={e => set(it.slug, 'takerFee', e.target.value)} />
+                      </div>
+                      <div>
                         <label className={LBL}>KYC</label>
                         <select className={IN}
                           value={ed.kyc === null ? 'default' : ed.kyc ? 'required' : 'no'}
@@ -394,6 +417,26 @@ export default function ExchangesAdmin() {
                           <option value="required">Required</option>
                           <option value="no">Not Required</option>
                         </select>
+                      </div>
+                      <div>
+                        <label className={LBL} htmlFor={`exchange-${it.slug}-founded`}>Founded</label>
+                        <input id={`exchange-${it.slug}-founded`} name="founded" className={IN} value={ed.founded} placeholder={String(it.fields.founded.def)}
+                          onChange={e => set(it.slug, 'founded', e.target.value)} />
+                      </div>
+                      <div>
+                        <label className={LBL} htmlFor={`exchange-${it.slug}-headquarters`}>Headquarters</label>
+                        <input id={`exchange-${it.slug}-headquarters`} name="headquarters" className={IN} value={ed.headquarters} placeholder={String(it.fields.headquarters.def)}
+                          onChange={e => set(it.slug, 'headquarters', e.target.value)} />
+                      </div>
+                      <div>
+                        <label className={LBL} htmlFor={`exchange-${it.slug}-min-deposit`}>Min Deposit</label>
+                        <input id={`exchange-${it.slug}-min-deposit`} name="minDeposit" className={IN} value={ed.minDeposit} placeholder={String(it.fields.minDeposit.def)}
+                          onChange={e => set(it.slug, 'minDeposit', e.target.value)} />
+                      </div>
+                      <div>
+                        <label className={LBL} htmlFor={`exchange-${it.slug}-withdrawal-speed`}>Withdrawal Speed</label>
+                        <input id={`exchange-${it.slug}-withdrawal-speed`} name="withdrawalSpeed" className={IN} value={ed.withdrawalSpeed} placeholder={String(it.fields.withdrawalSpeed.def)}
+                          onChange={e => set(it.slug, 'withdrawalSpeed', e.target.value)} />
                       </div>
                       <div className="md:col-span-2">
                         <LogoInput value={ed.logo} onChange={v => set(it.slug, 'logo', v)} />

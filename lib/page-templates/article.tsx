@@ -35,8 +35,8 @@ import { sanitizeArticleHtml } from "@/lib/sanitize-article"
 import { ArticleCard } from "@/components/article-card"
 import { getCategoryBySlug } from "@/lib/data/categories"
 import { getAllArticlesFromDB, getArticleBySlugFromDB, getArticleForPreviewFromDB, getArticlesByCategoryFromDB } from "@/lib/data/articles-db"
-import { getExchangeBySlug } from "@/lib/data/exchanges"
-import { resolveAffiliateCta } from "@/lib/affiliate-cta"
+import { getMergedExchangeBySlug, hasMeaningfulExchangeData } from "@/lib/data/exchange-content"
+import { isExchangeCtaAllowed, resolveAffiliateCta } from "@/lib/affiliate-cta"
 import { ShareButton } from "@/components/share-button"
 import {
   generateArticleSchema,
@@ -206,10 +206,13 @@ export default async function ArticlePageContent({ category, slug, preview = fal
 
   // Try to get exchange data for review articles
   const exchangeSlug = slug.replace(/-review.*$/, "")
-  const exchange = getExchangeBySlug(exchangeSlug)
+  const mergedExchange = await getMergedExchangeBySlug(exchangeSlug)
+  const exchange = mergedExchange && hasMeaningfulExchangeData(mergedExchange) && isExchangeCtaAllowed(slug)
+    ? mergedExchange
+    : undefined
 
-  // For reviews of exchanges NOT in the static list, fall back to the admin-managed
-  // affiliate_links table so the page still gets a "Visit X" CTA. Roundups/negative
+  // For reviews without exchange data, fall back to the admin-managed affiliate_links
+  // table so the page still gets a "Visit X" CTA. Roundups/negative
   // pieces resolve to null and keep the generic bonuses fallback.
   const affiliateCta = !exchange && category === "reviews" ? await resolveAffiliateCta(slug) : null
 
@@ -259,11 +262,11 @@ export default async function ArticlePageContent({ category, slug, preview = fal
     ? article.pros.slice(0, 4)
     : ["0% maker fees on top exchanges", "Up to 400x leverage", "No-KYC required", "Exclusive sign-up bonuses"]
   const conversionTitle = exchange
-    ? `${exchange.bonus} — Available via Trading365`
+    ? (exchange.bonus ? `${exchange.bonus} — Available via Trading365` : `Start Trading on ${exchange.name}`)
     : affiliateCta
     ? `Start Trading on ${affiliateCta.name}`
     : "Claim Exclusive Trading Bonuses"
-  const savingsMetric = exchange?.bonus ?? "Exclusive Bonus"
+  const savingsMetric = exchange?.bonus || "Exclusive Bonus"
 
   const articleSchema = generateArticleSchema(article)
   const breadcrumbSchema = generateBreadcrumbSchema([

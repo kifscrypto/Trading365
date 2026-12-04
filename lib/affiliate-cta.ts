@@ -12,6 +12,10 @@ export type AffiliateCta = { name: string; url: string }
 // never attach one to these even if a matching link exists.
 const NO_CTA_RE = /(^|-)(best|top)-|to-avoid|should-avoid|by-country|no-longer-safe|not-safe|deadline|mica|sign-?up-bonuses|restricted-countries|tokens-worth|which-crypto-exchanges|banned-in/i
 
+export function isExchangeCtaAllowed(articleSlug: string): boolean {
+  return !NO_CTA_RE.test(articleSlug)
+}
+
 type LinkRow = { slug: string; name: string; affiliate_url: string }
 
 // Small in-process cache — affiliate links change rarely and review pages are
@@ -39,7 +43,7 @@ async function getLinks(): Promise<LinkRow[]> {
  * to use, or null when the article is a roundup/negative piece or no link matches.
  */
 export async function resolveAffiliateCta(articleSlug: string): Promise<AffiliateCta | null> {
-  if (NO_CTA_RE.test(articleSlug)) return null
+  if (!isExchangeCtaAllowed(articleSlug)) return null
 
   const rows = await getLinks()
   if (rows.length === 0) return null

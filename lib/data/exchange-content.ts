@@ -1,7 +1,7 @@
 /**
  * Merge layer for editable exchange content. The canonical data still lives in
  * lib/data/exchanges.ts (the code defaults); this overlays admin-managed sources
- * so the customer-facing bonus surfaces can be edited — and net-new exchanges
+ * so customer-facing exchange and review surfaces can be edited — and net-new exchanges
  * added — without a deploy:
  *   • referral link   ← `affiliate_links.affiliate_url`  (managed at /admin/affiliate-links)
  *   • bonus + stats   ← `exchange_overrides`             (managed at /admin/exchanges)
@@ -23,7 +23,12 @@ export interface ExchangeOverrideRow {
   leverage: string | null
   trading_pairs: number | null
   maker_fee: string | null
+  taker_fee: string | null
   kyc: boolean | null
+  founded: string | null
+  headquarters: string | null
+  min_deposit: string | null
+  withdrawal_speed: string | null
   logo: string | null
 }
 
@@ -44,6 +49,8 @@ export interface CustomExchangeRow {
   headquarters: string | null
   trading_pairs: number | null
   leverage: string | null
+  min_deposit: string | null
+  withdrawal_speed: string | null
   pros: string | null // JSON array of strings
   review_url: string | null
   copy_trading: boolean | null
@@ -59,13 +66,25 @@ export async function ensureExchangeOverridesTable(): Promise<void> {
       leverage      TEXT,
       trading_pairs INTEGER,
       maker_fee     TEXT,
+      taker_fee     TEXT,
       kyc           BOOLEAN,
+      founded       TEXT,
+      headquarters  TEXT,
+      min_deposit   TEXT,
+      withdrawal_speed TEXT,
       logo          TEXT,
       updated_at    TIMESTAMP DEFAULT NOW()
     )
   `
-  // Table may predate the logo column — add it on the fly.
-  await sql`ALTER TABLE exchange_overrides ADD COLUMN IF NOT EXISTS logo TEXT`
+  await sql`
+    ALTER TABLE exchange_overrides
+      ADD COLUMN IF NOT EXISTS taker_fee TEXT,
+      ADD COLUMN IF NOT EXISTS founded TEXT,
+      ADD COLUMN IF NOT EXISTS headquarters TEXT,
+      ADD COLUMN IF NOT EXISTS min_deposit TEXT,
+      ADD COLUMN IF NOT EXISTS withdrawal_speed TEXT,
+      ADD COLUMN IF NOT EXISTS logo TEXT
+  `
 }
 
 export async function ensureCustomExchangesTable(): Promise<void> {
@@ -86,12 +105,19 @@ export async function ensureCustomExchangesTable(): Promise<void> {
       headquarters  TEXT,
       trading_pairs INTEGER,
       leverage      TEXT,
+      min_deposit   TEXT,
+      withdrawal_speed TEXT,
       pros          TEXT,
       review_url    TEXT,
       copy_trading  BOOLEAN,
       created_at    TIMESTAMP DEFAULT NOW(),
       updated_at    TIMESTAMP DEFAULT NOW()
     )
+  `
+  await sql`
+    ALTER TABLE custom_exchanges
+      ADD COLUMN IF NOT EXISTS min_deposit TEXT,
+      ADD COLUMN IF NOT EXISTS withdrawal_speed TEXT
   `
 }
 
@@ -105,8 +131,16 @@ function applyOverride(ex: Exchange, ov: ExchangeOverrideRow | undefined, url: s
     rating: ov?.rating != null && ov.rating !== "" ? Number(ov.rating) : ex.rating,
     leverage: ov?.leverage ?? ex.leverage,
     tradingPairs: ov?.trading_pairs ?? ex.tradingPairs,
-    fees: { ...ex.fees, maker: ov?.maker_fee ?? ex.fees.maker },
+    fees: {
+      ...ex.fees,
+      maker: ov?.maker_fee ?? ex.fees.maker,
+      taker: ov?.taker_fee ?? ex.fees.taker,
+    },
     kyc: ov?.kyc != null ? Boolean(ov.kyc) : ex.kyc,
+    founded: ov?.founded ?? ex.founded,
+    headquarters: ov?.headquarters ?? ex.headquarters,
+    minDeposit: ov?.min_deposit ?? ex.minDeposit,
+    withdrawalSpeed: ov?.withdrawal_speed ?? ex.withdrawalSpeed,
   }
 }
 
@@ -118,6 +152,19 @@ function parsePros(raw: string | null): string[] {
   } catch {
     return raw.split("\n").map((s) => s.trim()).filter(Boolean)
   }
+}
+
+export function hasMeaningfulExchangeData(exchange: Exchange): boolean {
+  if (exchange.tradingPairs > 0) return true
+  return [
+    exchange.founded,
+    exchange.headquarters,
+    exchange.fees.maker,
+    exchange.fees.taker,
+    exchange.minDeposit,
+    exchange.withdrawalSpeed,
+    exchange.bonus,
+  ].some(value => value.trim() !== "" && value !== "—")
 }
 
 // Build a full Exchange from a custom row, defaulting fields the card/table don't need.
@@ -137,8 +184,8 @@ export function buildCustomExchange(r: CustomExchangeRow, url: string | undefine
     headquarters: r.headquarters ?? "—",
     tradingPairs: r.trading_pairs ?? 0,
     leverage: r.leverage ?? undefined,
-    minDeposit: "—",
-    withdrawalSpeed: "—",
+    minDeposit: r.min_deposit ?? "—",
+    withdrawalSpeed: r.withdrawal_speed ?? "—",
     securityFeatures: [],
     pros: parsePros(r.pros),
     cons: [],

@@ -18,6 +18,15 @@ const SLUGS = new Set(exchanges.map((e) => e.slug))
 
 function revalidateAll() {
   for (const p of ["/", "/bonuses", "/compare"]) revalidatePath(p)
+  for (const p of [
+    "/reviews/[slug]",
+    "/no-kyc/[slug]",
+    "/bonuses/[slug]",
+    "/comparisons/[slug]",
+    "/guides/[slug]",
+    "/audits/[slug]",
+    "/scam-alerts/[slug]",
+  ]) revalidatePath(p, "page")
 }
 
 async function upsertAffiliateLink(slug: string, name: string, url: string) {
@@ -60,7 +69,12 @@ export async function GET(request: Request) {
           leverage: { value: o?.leverage ?? "", def: e.leverage ?? "" },
           tradingPairs: { value: o?.trading_pairs ?? "", def: e.tradingPairs },
           makerFee: { value: o?.maker_fee ?? "", def: e.fees.maker },
+          takerFee: { value: o?.taker_fee ?? "", def: e.fees.taker },
           kyc: { value: o?.kyc ?? null, def: e.kyc },
+          founded: { value: o?.founded ?? "", def: e.founded },
+          headquarters: { value: o?.headquarters ?? "", def: e.headquarters },
+          minDeposit: { value: o?.min_deposit ?? "", def: e.minDeposit },
+          withdrawalSpeed: { value: o?.withdrawal_speed ?? "", def: e.withdrawalSpeed },
           logo: { value: o?.logo ?? "", def: e.logo ?? "" },
         },
       }
@@ -82,6 +96,8 @@ export async function GET(request: Request) {
     headquarters: c.headquarters ?? "",
     tradingPairs: c.trading_pairs ?? "",
     leverage: c.leverage ?? "",
+    minDeposit: c.min_deposit ?? "",
+    withdrawalSpeed: c.withdrawal_speed ?? "",
     pros: (() => {
       try {
         const v = JSON.parse(c.pros ?? "[]")
@@ -122,12 +138,20 @@ export async function PUT(request: Request) {
   const f = fields ?? {}
   const kyc = f.kyc === true || f.kyc === false ? f.kyc : null
   await sql`
-    INSERT INTO exchange_overrides (slug, bonus, bonus_details, rating, leverage, trading_pairs, maker_fee, kyc, logo, updated_at)
-    VALUES (${slug}, ${str(f.bonus)}, ${str(f.bonusDetails)}, ${num(f.rating)}, ${str(f.leverage)}, ${int(f.tradingPairs)}, ${str(f.makerFee)}, ${kyc}, ${str(f.logo)}, NOW())
+    INSERT INTO exchange_overrides (
+      slug, bonus, bonus_details, rating, leverage, trading_pairs, maker_fee, taker_fee,
+      kyc, founded, headquarters, min_deposit, withdrawal_speed, logo, updated_at
+    ) VALUES (
+      ${slug}, ${str(f.bonus)}, ${str(f.bonusDetails)}, ${num(f.rating)}, ${str(f.leverage)},
+      ${int(f.tradingPairs)}, ${str(f.makerFee)}, ${str(f.takerFee)}, ${kyc}, ${str(f.founded)},
+      ${str(f.headquarters)}, ${str(f.minDeposit)}, ${str(f.withdrawalSpeed)}, ${str(f.logo)}, NOW()
+    )
     ON CONFLICT (slug) DO UPDATE SET
       bonus = EXCLUDED.bonus, bonus_details = EXCLUDED.bonus_details, rating = EXCLUDED.rating,
       leverage = EXCLUDED.leverage, trading_pairs = EXCLUDED.trading_pairs, maker_fee = EXCLUDED.maker_fee,
-      kyc = EXCLUDED.kyc, logo = EXCLUDED.logo, updated_at = NOW()
+      taker_fee = EXCLUDED.taker_fee, kyc = EXCLUDED.kyc, founded = EXCLUDED.founded,
+      headquarters = EXCLUDED.headquarters, min_deposit = EXCLUDED.min_deposit,
+      withdrawal_speed = EXCLUDED.withdrawal_speed, logo = EXCLUDED.logo, updated_at = NOW()
   `
   if (typeof affiliateUrl === "string") {
     const name = exchanges.find((e) => e.slug === slug)?.name ?? slug
@@ -168,17 +192,20 @@ export async function POST(request: Request) {
   await sql`
     INSERT INTO custom_exchanges (
       slug, name, logo, rating, maker_fee, taker_fee, kyc, bonus, bonus_amount, bonus_details,
-      referral_link, founded, headquarters, trading_pairs, leverage, pros, review_url, copy_trading, updated_at
+      referral_link, founded, headquarters, trading_pairs, leverage, min_deposit, withdrawal_speed,
+      pros, review_url, copy_trading, updated_at
     ) VALUES (
       ${slug}, ${name}, ${str(b.logo)}, ${num(b.rating)}, ${str(b.makerFee)}, ${str(b.takerFee)}, ${kyc},
       ${str(b.bonus)}, ${num(b.bonusAmount)}, ${str(b.bonusDetails)}, ${referralLink}, ${str(b.founded)},
-      ${str(b.headquarters)}, ${int(b.tradingPairs)}, ${str(b.leverage)}, ${prosJson}, ${str(b.reviewUrl)}, ${copyTrading}, NOW()
+      ${str(b.headquarters)}, ${int(b.tradingPairs)}, ${str(b.leverage)}, ${str(b.minDeposit)},
+      ${str(b.withdrawalSpeed)}, ${prosJson}, ${str(b.reviewUrl)}, ${copyTrading}, NOW()
     )
     ON CONFLICT (slug) DO UPDATE SET
       name = EXCLUDED.name, logo = EXCLUDED.logo, rating = EXCLUDED.rating, maker_fee = EXCLUDED.maker_fee,
       taker_fee = EXCLUDED.taker_fee, kyc = EXCLUDED.kyc, bonus = EXCLUDED.bonus, bonus_amount = EXCLUDED.bonus_amount,
       bonus_details = EXCLUDED.bonus_details, referral_link = EXCLUDED.referral_link, founded = EXCLUDED.founded,
       headquarters = EXCLUDED.headquarters, trading_pairs = EXCLUDED.trading_pairs, leverage = EXCLUDED.leverage,
+      min_deposit = EXCLUDED.min_deposit, withdrawal_speed = EXCLUDED.withdrawal_speed,
       pros = EXCLUDED.pros, review_url = EXCLUDED.review_url, copy_trading = EXCLUDED.copy_trading, updated_at = NOW()
   `
   await upsertAffiliateLink(slug, name, referralLink)
