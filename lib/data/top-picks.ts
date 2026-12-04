@@ -47,7 +47,7 @@ export const TOP_PICK_SLOTS: readonly TopPickSlot[] = [
     rating: 9.0, // matches lib/data/exchanges.ts
     oneLiner: "High leverage, no ID required",
     bonusLine: "Up to 8,100 USDT bonus",
-    reviewHref: "/no-kyc/bydfi-review",
+    reviewHref: "/comparisons/bydfi-vs-kucoin-which-crypto-exchange",
   },
   {
     label: "BEST BONUS",

@@ -84,7 +84,7 @@ export const exchanges: Exchange[] = [
       "Some rewards require KYC to claim",
     ],
     summary: "Our go-to exchange for fee efficiency — the 0.01% maker fee, excellent support, and strong Rewards Hub make BYDFi the best all-rounder for active traders in 2026.",
-    fullReview: "/no-kyc/bydfi-review",
+    fullReview: "/comparisons/bydfi-vs-kucoin-which-crypto-exchange",
     category: "reviews",
     copyTrading: true,
     vipProgram: false,

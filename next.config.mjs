@@ -120,7 +120,7 @@ const nextConfig = {
       },
       {
         source: '/bydfi-cryptocurrency-exchange-review-updated/:path*',
-        destination: '/reviews/bydfi-review',
+        destination: '/comparisons/bydfi-vs-kucoin-which-crypto-exchange',
         permanent: true,
       },
       {
