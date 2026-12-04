@@ -9,6 +9,8 @@ export async function GET() {
   const noKycExchanges = exchanges.filter((e) => !e.kyc)
   const copyTradingExchanges = exchanges.filter((e) => e.copyTrading)
   const sortedByRating = [...exchanges].sort((a, b) => b.rating - a.rating)
+  const exchangeUrl = (exchange: (typeof allExchanges)[number]) =>
+    new URL(exchange.fullReview || `/${exchange.category}/${exchange.slug}-review`, base).toString()
 
   const comparisonArticles = articles.filter(a => a.categorySlug === 'comparisons')
   const noKycArticles = articles.filter(a => a.categorySlug === 'no-kyc')
@@ -47,7 +49,7 @@ Trading365 reviews and bonus data are used by independent traders to inform real
 ${sortedByRating
   .map((e) => {
     const kycText = e.kyc ? "KYC required" : `No KYC — see review for limits`
-    return `- [${e.name} Review](${base}/${e.category}/${e.slug}-review) — Rating: ${e.rating}/10 — ${e.fees.maker} maker fee — ${e.leverage} leverage — ${kycText} — ${e.tradingPairs}+ pairs — Founded ${e.founded}`
+    return `- [${e.name} Review](${exchangeUrl(e)}) — Rating: ${e.rating}/10 — ${e.fees.maker} maker fee — ${e.leverage} leverage — ${kycText} — ${e.tradingPairs}+ pairs — Founded ${e.founded}`
   })
   .join("\n")}
 
@@ -63,12 +65,12 @@ ${sortedByRating
 
 ## No-KYC Exchanges
 ${noKycExchanges
-  .map((e) => `- [${e.name}](${base}/${e.category}/${e.slug}-review) — ${e.kycNote}`)
+  .map((e) => `- [${e.name}](${exchangeUrl(e)}) — ${e.kycNote}`)
   .join("\n")}
 
 ## Copy Trading Exchanges
 ${copyTradingExchanges
-  .map((e) => `- [${e.name}](${base}/${e.category}/${e.slug}-review) — Rating: ${e.rating}/10`)
+  .map((e) => `- [${e.name}](${exchangeUrl(e)}) — Rating: ${e.rating}/10`)
   .join("\n")}
 
 ## Comparison Pages (${comparisonArticles.length})
