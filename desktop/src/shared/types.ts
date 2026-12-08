@@ -133,6 +133,7 @@ export interface AppState {
   alertedSignalIds: string[]
   assets: MarketAsset[]
   signals: Signal[]
+  site: SiteFeed
   news: NewsItem[]
   events: CalendarEvent[]
   market: MarketContext
@@ -141,6 +142,49 @@ export interface AppState {
   licenseRecord: LicensePayload | null
   trialStartedAt: string
   license: LicenseState
+}
+
+/** A signal currently published by the trading365.org scanner. */
+export interface SiteSignal {
+  id: string
+  symbol: string
+  exchange: string
+  side: Direction
+  entry: number
+  stop: number
+  targets: number[]
+  hits: number
+  score: number
+  firedAt: string
+  live: boolean
+}
+
+/** A resolved signal that reached at least TP1, as published by the site. */
+export interface SiteWin {
+  symbol: string
+  exchange: string
+  side: Direction
+  /** Price move in percent; on a short a negative move is a profit. */
+  pctChange: number
+  tp: number
+  scannedAt: string
+}
+
+/** Everything the app mirrors from the site's public endpoints. */
+export interface SiteFeed {
+  open: SiteSignal[]
+  wins: SiteWin[]
+  regime: string
+  lastSignalAt: string | null
+  updatedAt: string | null
+  error: string | null
+}
+
+/** An approved banner destination resolved in the main process by ID. */
+export interface BannerLink {
+  id: string
+  name: string
+  url: string
 }
 
 export interface Partner {
@@ -179,6 +223,7 @@ export interface T365Api {
   exportBackup(): Promise<{ saved: boolean; path?: string }>
   openExternal(url: string): Promise<void>
   openPartner(partnerId: string): Promise<void>
+  openBanner(bannerId: string): Promise<void>
   getUpdate(): Promise<UpdateInfo | null>
   openUpdate(): Promise<void>
   onUpdate(callback: (info: UpdateInfo | null) => void): () => void

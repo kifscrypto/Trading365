@@ -12,6 +12,7 @@ const api: T365Api = {
   exportBackup: () => ipcRenderer.invoke('backup:export'),
   openExternal: url => ipcRenderer.invoke('external:open', url),
   openPartner: partnerId => ipcRenderer.invoke('partner:open', partnerId),
+  openBanner: bannerId => ipcRenderer.invoke('banner:open', bannerId),
   getUpdate: () => ipcRenderer.invoke('update:get'),
   openUpdate: () => ipcRenderer.invoke('update:open'),
   onUpdate: callback => {

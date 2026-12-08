@@ -6,6 +6,7 @@ import { Store } from './store'
 import { getCandles, getHyperliquidUniverse, getMarketContext, getOkxUniverse, monitorPrice } from './providers'
 import { evaluateEntry, outcomeAtPrice, scoreLong, scoreShort } from './scanner'
 import { fetchNews } from './news'
+import { getSiteFeed } from './site'
 import { parseIcs } from './calendar'
 import { verifyLicenseKey } from './license'
 
@@ -54,8 +55,8 @@ export class AppService {
     try { return await this.exclusive(async () => {
       await this.store.update(state => { state.phase = 'refreshing'; state.message = 'Refreshing public market data and news…' })
       const before = this.store.getState()
-      const [marketResult, okxResult, hlResult, newsResult] = await Promise.allSettled([
-        getMarketContext(), getOkxUniverse(8), getHyperliquidUniverse(8), fetchNews(),
+      const [marketResult, okxResult, hlResult, newsResult, siteResult] = await Promise.allSettled([
+        getMarketContext(), getOkxUniverse(8), getHyperliquidUniverse(8), fetchNews(), getSiteFeed(),
       ])
       const incomingSources: SourceHealth[] = []
       if (marketResult.status === 'fulfilled') incomingSources.push(...marketResult.value.sources)
@@ -84,11 +85,20 @@ export class AppService {
       const successfulNews = newsResult.status === 'fulfilled' && newsResult.value.items.length > 0
       if (newsResult.status === 'fulfilled') incomingSources.push(...newsResult.value.sources)
       else incomingSources.push({ id: 'news', label: 'Publisher RSS', status: 'error', lastSuccess: null, message: (newsResult.reason as Error).message })
+      if (siteResult.status === 'fulfilled') {
+        incomingSources.push({ id: 'site', label: 'Trading365 live signals', status: siteResult.value.error ? 'degraded' : 'ok', lastSuccess: new Date().toISOString(), message: siteResult.value.error })
+      } else {
+        incomingSources.push({ id: 'site', label: 'Trading365 live signals', status: 'error', lastSuccess: null, message: (siteResult.reason as Error).message })
+      }
       const sources = this.staleSources(before.sources, incomingSources)
       await this.store.update(state => {
         if (assets.length) state.assets = assets
         if (marketResult.status === 'fulfilled') state.market = marketResult.value.context
         if (successfulNews) state.news = newsResult.value.items
+        // Mirror of the site. On failure keep the last good copy so the list
+        // does not blank out just because one poll failed.
+        if (siteResult.status === 'fulfilled') state.site = siteResult.value
+        else state.site = { ...state.site, error: (siteResult.reason as Error).message }
         state.sources = sources
         state.lastUpdated = new Date().toISOString()
         state.phase = sources.some(source => source.status === 'error' || source.status === 'stale') ? 'degraded' : 'ready'

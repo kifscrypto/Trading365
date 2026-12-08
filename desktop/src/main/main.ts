@@ -3,6 +3,7 @@ import path from 'node:path'
 import { AppService } from './service'
 import { Store } from './store'
 import { PARTNERS } from '../shared/partners'
+import { BANNER_LINKS } from '../shared/banners'
 import { checkForUpdate } from './updates'
 import { autoUpdater } from 'electron-updater'
 import type { AppState, UpdateInfo, UpdateStatus } from '../shared/types'
@@ -98,6 +99,11 @@ function registerIpc(): void {
     const partner = PARTNERS.find(item => item.id === partnerId)
     if (!partner) throw new Error('This featured partner is not available.')
     await shell.openExternal(partner.url)
+  })
+  ipcMain.handle('banner:open', async (_event, bannerId: string) => {
+    const banner = BANNER_LINKS.find(item => item.id === bannerId)
+    if (!banner) throw new Error('This banner is not available.')
+    await shell.openExternal(banner.url)
   })
 }
 

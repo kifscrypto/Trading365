@@ -31,6 +31,7 @@ export class Store {
       alertedSignalIds: [],
       assets: [],
       signals: [],
+      site: { open: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null },
       news: [],
       events: [],
       market: emptyMarket,

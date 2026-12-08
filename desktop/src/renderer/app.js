@@ -262,7 +262,7 @@
     const paywall = appState.license.status === 'expired' ? paywallPanel() : ''
     if (!appState.assets.length) return emptyWorkspace(paywall)
     const item = selectedItem()
-    return `${viewHeader('Market overview', 'Live public data, your local scanner, and the context around it.')}${paywall}${regimeBanner()}${marketStats()}${performanceSummary()}<div class="overview-grid">${signalsPanel()}<div class="overview-center">${item ? chartPanel(item) : ''}</div>${item ? compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div>`
+    return `${viewHeader('Market overview', 'Live public data, your local scanner, and the context around it.')}${paywall}${regimeBanner()}${marketStats()}${performanceSummary()}${siteSignalsPanel()}<div class="overview-grid">${signalsPanel()}<div class="overview-center">${item ? chartPanel(item) : ''}</div>${item ? compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div>`
   }
 
   function directionFilters() {
@@ -281,37 +281,56 @@
     return move * 100
   }
 
+  function siteSignalsPanel() {
+    const site = appState.site || { open: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null }
+    const meta = site.error ? 'LAST KNOWN' : `UPDATED ${relativeTime(site.updatedAt)}`
+    const rows = site.open.map(signal => {
+      const chips = signal.targets.map((target, index) => {
+        const hit = index < signal.hits
+        return `<span class="tp-chip ${hit ? 'is-hit' : ''}" title="TP${index + 1} ${formatPrice(target)}">TP${index + 1} ${formatPercent((index === 0 ? -1.5 : index === 1 ? -2.5 : index === 2 ? -4 : index === 3 ? -6 : -8) * (signal.side === 'short' ? 1 : -1), 1)}</span>`
+      }).join('')
+      return `<article class="site-row">
+        <div class="site-row-top"><span class="site-pair">${escapeHtml(signal.symbol)}</span>${directionBadge(signal.side)}<span class="site-exchange">${escapeHtml(signal.exchange.toUpperCase())}</span></div>
+        <div class="site-levels"><div><span>Entry</span><strong>${formatPrice(signal.entry)}</strong></div><div><span>Stop</span><strong class="negative">${formatPrice(signal.stop)}</strong></div><div><span>Score</span><strong>${signal.score}/15</strong></div></div>
+        <div class="site-tps">${chips}</div>
+        <div class="site-row-foot"><span>4H · fired ${relativeTime(signal.firedAt)}</span><span>${signal.hits}/5 targets hit</span></div>
+      </article>`
+    }).join('')
+    const body = site.open.length
+      ? `<div class="site-list">${rows}</div>`
+      : `<div class="empty-state"><strong>No open signals right now</strong><p>${escapeHtml(site.error ? `trading365.org could not be reached (${site.error}). The last known signals are shown when available.` : 'The site scanner has no unresolved signals at this moment. It fires when its gates align.')}</p></div>`
+    return `<section class="panel site-panel" aria-label="Live signals from trading365.org">
+      <div class="panel-header"><h2 class="panel-title">Live signals</h2><span class="panel-meta">${site.open.length} OPEN · ${escapeHtml(meta)}</span></div>
+      ${body}
+      <p class="site-note">Mirrored from trading365.org · the site scanner is the source of truth</p>
+    </section>`
+  }
+
   function performanceSummary() {
     const range = ui.summaryRange || '24h'
     const rangeMs = range === '24h' ? 24 * 3600e3 : range === '7d' ? 7 * 24 * 3600e3 : null
     const now = Date.now()
-    const withinRange = (iso) => rangeMs === null ? Boolean(iso) : Boolean(iso) && Date.parse(iso) >= now - rangeMs
-    const signals = appState.signals
-    const fired = signals.filter(signal => withinRange(signal.firedAt))
-    const resolved = signals.filter(signal => signal.closedAt && withinRange(signal.closedAt))
-    const wins = resolved.filter(signal => signal.status && signal.status.startsWith('tp'))
-    const losses = resolved.filter(signal => signal.status === 'sl')
-    const expired = resolved.filter(signal => signal.status === 'expired')
-    const open = signals.filter(signal => signal.status === 'open' && withinRange(signal.firedAt))
-    const decided = wins.length + losses.length
-    const hitRate = decided > 0 ? Math.round((wins.length / decided) * 100) : null
-    const moves = [...wins, ...losses].map(signal => ({ signal, move: signalMovePercent(signal) })).filter(entry => entry.move !== null)
-    const best = moves.reduce((a, b) => (a === null || b.move > a.move ? b : a), null)
-    const worst = moves.reduce((a, b) => (a === null || b.move < a.move ? b : a), null)
-    const label = (entry) => entry === null ? '—' : `${entry.move >= 0 ? '+' : ''}${entry.move.toFixed(1)}% <span class="perf-sym">${escapeHtml(entry.signal.symbol)}</span>`
+    const site = appState.site || { open: [], wins: [], regime: 'unknown' }
+    const inRange = (iso) => rangeMs === null ? Boolean(iso) : Boolean(iso) && Date.parse(iso) >= now - rangeMs
+    const wins = (site.wins || []).filter(win => inRange(win.scannedAt))
+    // A short profits when price falls, so a negative pctChange is a gain.
+    const favourable = (win) => win.side === 'short' ? -win.pctChange : win.pctChange
+    const best = wins.reduce((a, b) => (a === null || favourable(b) > favourable(a) ? b : a), null)
+    const bestTp = wins.reduce((max, win) => Math.max(max, win.tp || 0), 0)
+    const topScore = (site.open || []).reduce((max, signal) => Math.max(max, signal.score || 0), 0)
+    const regime = (site.regime && site.regime !== 'unknown' ? site.regime : appState.market.regime)
     const title = range === '24h' ? '24-hour summary' : range === '7d' ? '7-day summary' : 'All-time summary'
     const rangeButton = (value, text) => `<button class="perf-range-btn ${range === value ? 'is-active' : ''}" type="button" data-summary-range="${value}" aria-pressed="${range === value}">${text}</button>`
+    const bestValue = best ? `${favourable(best) >= 0 ? '+' : ''}${favourable(best).toFixed(1)}%` : '—'
     return `<section class="panel perf-summary" aria-label="${title}">
       <div class="panel-header"><h2 class="panel-title">${title}</h2><div class="perf-range" role="group" aria-label="Summary period">${rangeButton('24h', '24h')}${rangeButton('7d', '7d')}${rangeButton('all', 'All')}</div></div>
       <div class="perf-grid">
-        <div class="perf-item"><span>Fired</span><strong>${fired.length}</strong></div>
+        <div class="perf-item"><span>Open now</span><strong>${site.open ? site.open.length : 0}</strong></div>
         <div class="perf-item"><span>Wins</span><strong class="positive">${wins.length}</strong></div>
-        <div class="perf-item"><span>Losses</span><strong class="negative">${losses.length}</strong></div>
-        <div class="perf-item"><span>Expired</span><strong>${expired.length}</strong></div>
-        <div class="perf-item"><span>Open</span><strong>${open.length}</strong></div>
-        <div class="perf-item"><span>Hit rate</span><strong>${hitRate === null ? '—' : `${hitRate}%`}</strong></div>
-        <div class="perf-item is-win"><span>Largest win</span><strong class="positive">${label(best)}</strong></div>
-        <div class="perf-item is-loss"><span>Largest loss</span><strong class="negative">${label(worst)}</strong></div>
+        <div class="perf-item is-win"><span>Largest win</span><strong class="${best ? 'positive' : 'dim'}">${bestValue}</strong>${best ? `<span class="perf-sym">${escapeHtml(best.symbol)}</span>` : ''}</div>
+        <div class="perf-item"><span>Best target</span><strong>${bestTp ? `TP${bestTp}` : '—'}</strong></div>
+        <div class="perf-item"><span>Top score</span><strong>${topScore ? `${topScore}/15` : '—'}</strong></div>
+        <div class="perf-item"><span>Regime</span><strong class="${regime === 'downtrend' ? 'negative' : regime === 'uptrend' ? 'positive' : ''}">${escapeHtml(regime)}</strong></div>
       </div>
     </section>`
   }
@@ -319,19 +338,20 @@
   function renderSignals() {
     const item = selectedItem()
     const main = item ? chartPanel(item, true) : '<section class="panel empty-state"><strong>No asset selected</strong><p>Refresh to load the local market universe.</p></section>'
-    return `${viewHeader('Signal workspace', 'Fired entries, candidate scores, actual candles, and model reasoning.', directionFilters())}${performanceSummary()}<div class="signals-layout">${signalsPanel()}<div class="signals-main">${main}${bannerSlot()}</div><div class="signals-context">${item ? scorePanel(item) + compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div></div>`
+    return `${viewHeader('Signal workspace', 'Fired entries, candidate scores, actual candles, and model reasoning.', directionFilters())}${performanceSummary()}<div class="signals-layout">${siteSignalsPanel()}<div class="signals-main">${main}${bannerSlot()}</div><div class="signals-context">${item ? scorePanel(item) + compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div></div>${signalsPanel()}`
   }
 
   const BANNERS = [
-    { partner: 'bybit', name: 'Bybit', src: './banners/bybit.png', alt: 'Bybit — Gateway to Web3', width: 1922, height: 600 },
-    { partner: 'gate', name: 'Gate', src: './banners/gate.jpg', alt: 'Gate Technology x Trading 365 — New User Campaign: up to 45 USDC in rewards', width: 600, height: 180 },
+    { id: 'bybit', name: 'Bybit', src: './banners/bybit.png', alt: 'Bybit — Gateway to Web3', width: 1922, height: 600 },
+    { id: 'gate', name: 'Gate', src: './banners/gate.jpg', alt: 'Gate Technology x Trading 365 — New User Campaign: up to 45 USDC in rewards', width: 600, height: 180 },
+    { id: 'bydfi-discord', name: 'ByDFi', src: './banners/bydfi-discord.jpg', alt: 'ByDFi — Deposit and unlock exclusive rewards: VIP discounts and trading volume milestones', width: 1280, height: 320 },
   ]
 
   function bannerSlot() {
     if (!BANNERS.length) return ''
     const first = BANNERS[0]
     return `<section class="promo-banner" id="signals-banner" aria-label="Sponsored partner">
-      <button class="promo-banner-link" type="button" data-partner="${escapeHtml(first.partner)}" aria-label="Visit ${escapeHtml(first.name)}">
+      <button class="promo-banner-link" type="button" data-banner="${escapeHtml(first.id)}" aria-label="Visit ${escapeHtml(first.name)}">
         <img class="promo-banner-img" id="banner-img" src="${first.src}" alt="${escapeHtml(first.alt)}" width="${first.width}" height="${first.height}" loading="lazy" />
       </button>
       <div class="promo-banner-foot">
@@ -361,7 +381,7 @@
       img.alt = bannerItem.alt
       img.width = bannerItem.width
       img.height = bannerItem.height
-      link.dataset.partner = bannerItem.partner
+      link.dataset.banner = bannerItem.id
       link.setAttribute('aria-label', `Visit ${bannerItem.name}`)
       dotButtons.forEach((button, buttonIndex) => {
         const active = buttonIndex === index
@@ -603,6 +623,8 @@
       setView('news')
       return
     }
+    const bannerButton = event.target.closest('[data-banner]')
+    if (bannerButton) { void window.t365.openBanner(bannerButton.dataset.banner).catch(error => showToast(error.message)); return }
     const partnerButton = event.target.closest('[data-partner]')
     if (partnerButton) { void window.t365.openPartner(partnerButton.dataset.partner).catch(error => showToast(error.message)); return }
     const urlButton = event.target.closest('[data-url]')
