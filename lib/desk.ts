@@ -8,7 +8,7 @@ export const DESK_PRODUCT = {
   amount: 299,
   majorVersion: 1,
   updateDays: 365,
-  version: '1.3.1',
+  version: '1.3.2',
   downloadPath: '/api/desk/download',
 } as const
 

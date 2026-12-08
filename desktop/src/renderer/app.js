@@ -310,27 +310,33 @@
     const range = ui.summaryRange || '24h'
     const rangeMs = range === '24h' ? 24 * 3600e3 : range === '7d' ? 7 * 24 * 3600e3 : null
     const now = Date.now()
-    const site = appState.site || { open: [], wins: [], regime: 'unknown' }
-    const inRange = (iso) => rangeMs === null ? Boolean(iso) : Boolean(iso) && Date.parse(iso) >= now - rangeMs
-    const wins = (site.wins || []).filter(win => inRange(win.scannedAt))
-    // A short profits when price falls, so a negative pctChange is a gain.
-    const favourable = (win) => win.side === 'short' ? -win.pctChange : win.pctChange
-    const best = wins.reduce((a, b) => (a === null || favourable(b) > favourable(a) ? b : a), null)
-    const bestTp = wins.reduce((max, win) => Math.max(max, win.tp || 0), 0)
-    const topScore = (site.open || []).reduce((max, signal) => Math.max(max, signal.score || 0), 0)
-    const regime = (site.regime && site.regime !== 'unknown' ? site.regime : appState.market.regime)
+    const withinRange = (iso) => rangeMs === null ? Boolean(iso) : Boolean(iso) && Date.parse(iso) >= now - rangeMs
+    const signals = appState.signals
+    const fired = signals.filter(signal => withinRange(signal.firedAt))
+    const resolved = signals.filter(signal => signal.closedAt && withinRange(signal.closedAt))
+    const wins = resolved.filter(signal => signal.status && signal.status.startsWith('tp'))
+    const losses = resolved.filter(signal => signal.status === 'sl')
+    const expired = resolved.filter(signal => signal.status === 'expired')
+    const open = signals.filter(signal => signal.status === 'open' && withinRange(signal.firedAt))
+    const decided = wins.length + losses.length
+    const hitRate = decided > 0 ? Math.round((wins.length / decided) * 100) : null
+    const moves = [...wins, ...losses].map(signal => ({ signal, move: signalMovePercent(signal) })).filter(entry => entry.move !== null)
+    const best = moves.reduce((a, b) => (a === null || b.move > a.move ? b : a), null)
+    const worst = moves.reduce((a, b) => (a === null || b.move < a.move ? b : a), null)
+    const label = (entry) => entry === null ? '—' : `${entry.move >= 0 ? '+' : ''}${entry.move.toFixed(1)}% <span class="perf-sym">${escapeHtml(entry.signal.symbol)}</span>`
     const title = range === '24h' ? '24-hour summary' : range === '7d' ? '7-day summary' : 'All-time summary'
     const rangeButton = (value, text) => `<button class="perf-range-btn ${range === value ? 'is-active' : ''}" type="button" data-summary-range="${value}" aria-pressed="${range === value}">${text}</button>`
-    const bestValue = best ? `${favourable(best) >= 0 ? '+' : ''}${favourable(best).toFixed(1)}%` : '—'
     return `<section class="panel perf-summary" aria-label="${title}">
       <div class="panel-header"><h2 class="panel-title">${title}</h2><div class="perf-range" role="group" aria-label="Summary period">${rangeButton('24h', '24h')}${rangeButton('7d', '7d')}${rangeButton('all', 'All')}</div></div>
       <div class="perf-grid">
-        <div class="perf-item"><span>Open now</span><strong>${site.open ? site.open.length : 0}</strong></div>
+        <div class="perf-item"><span>Fired</span><strong>${fired.length}</strong></div>
         <div class="perf-item"><span>Wins</span><strong class="positive">${wins.length}</strong></div>
-        <div class="perf-item is-win"><span>Largest win</span><strong class="${best ? 'positive' : 'dim'}">${bestValue}</strong>${best ? `<span class="perf-sym">${escapeHtml(best.symbol)}</span>` : ''}</div>
-        <div class="perf-item"><span>Best target</span><strong>${bestTp ? `TP${bestTp}` : '—'}</strong></div>
-        <div class="perf-item"><span>Top score</span><strong>${topScore ? `${topScore}/15` : '—'}</strong></div>
-        <div class="perf-item"><span>Regime</span><strong class="${regime === 'downtrend' ? 'negative' : regime === 'uptrend' ? 'positive' : ''}">${escapeHtml(regime)}</strong></div>
+        <div class="perf-item"><span>Losses</span><strong class="negative">${losses.length}</strong></div>
+        <div class="perf-item"><span>Expired</span><strong>${expired.length}</strong></div>
+        <div class="perf-item"><span>Open</span><strong>${open.length}</strong></div>
+        <div class="perf-item"><span>Hit rate</span><strong>${hitRate === null ? '—' : `${hitRate}%`}</strong></div>
+        <div class="perf-item is-win"><span>Largest win</span><strong class="positive">${label(best)}</strong></div>
+        <div class="perf-item is-loss"><span>Largest loss</span><strong class="negative">${label(worst)}</strong></div>
       </div>
     </section>`
   }
@@ -338,7 +344,7 @@
   function renderSignals() {
     const item = selectedItem()
     const main = item ? chartPanel(item, true) : '<section class="panel empty-state"><strong>No asset selected</strong><p>Refresh to load the local market universe.</p></section>'
-    return `${viewHeader('Signal workspace', 'Fired entries, candidate scores, actual candles, and model reasoning.', directionFilters())}${performanceSummary()}<div class="signals-layout">${siteSignalsPanel()}<div class="signals-main">${main}${bannerSlot()}</div><div class="signals-context">${item ? scorePanel(item) + compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div></div>${signalsPanel()}`
+    return `${viewHeader('Signal workspace', 'Fired entries, candidate scores, actual candles, and model reasoning.', directionFilters())}${performanceSummary()}${siteSignalsPanel()}<div class="signals-layout">${signalsPanel()}<div class="signals-main">${main}${bannerSlot()}</div><div class="signals-context">${item ? scorePanel(item) + compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div></div>`
   }
 
   const BANNERS = [
