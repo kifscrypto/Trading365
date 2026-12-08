@@ -1,16 +1,21 @@
-import type { Direction, SiteFeed, SiteSignal, SiteWin } from '../shared/types'
+import type {
+  Direction, SiteExtreme, SiteFeed, SiteSignal, SiteStats, SiteStatsRange, SiteWin,
+} from '../shared/types'
 
 /**
  * The site's scanner is the source of truth. The app mirrors it rather than
  * re-inventing it: an earlier build ran its own local scanner and therefore
  * disagreed with trading365.org on every screen.
  *
- * Both endpoints are public and need no auth:
+ * All endpoints are public and need no auth:
  *   /api/live              -> open signals (what /dashboard renders)
  *   /api/scanner/wins      -> resolved signals that reached a target
+ *   /api/desk/stats        -> aggregate receipt outcomes for all summary ranges
  */
 const LIVE_URL = 'https://trading365.org/api/live'
 const WINS_URL = 'https://trading365.org/api/scanner/wins'
+const STATS_URL = 'https://trading365.org/api/desk/stats'
+const STATS_RANGES = ['24h', '7d', 'all'] as const
 
 /**
  * The site's tier ladder is fixed: targets at 1.5% / 2.5% / 4% / 6% / 8% and a
@@ -89,11 +94,60 @@ function parseWins(payload: unknown): SiteWin[] {
   })
 }
 
+function invalidStats(): never {
+  throw new Error('Invalid stats response from trading365.org')
+}
+
+function count(value: unknown): number {
+  if (value === null || value === undefined || value === '') invalidStats()
+  const parsed = number(value)
+  if (parsed === null || !Number.isInteger(parsed) || parsed < 0) invalidStats()
+  return parsed
+}
+
+function parseExtreme(value: unknown): SiteExtreme | null {
+  if (value === null) return null
+  if (!value || typeof value !== 'object') invalidStats()
+  const item = value as Record<string, unknown>
+  const symbol = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : ''
+  const movePct = item.movePct === null || item.movePct === undefined ? null : number(item.movePct)
+  if (!symbol || movePct === null) invalidStats()
+  return { symbol, movePct }
+}
+
+function parseWindowStats(value: unknown): SiteStats {
+  if (!value || typeof value !== 'object') invalidStats()
+  const item = value as Record<string, unknown>
+  const hitRate = item.hitRate === null ? null : number(item.hitRate)
+  if ((hitRate === null && item.hitRate !== null) || (hitRate !== null && (hitRate < 0 || hitRate > 100))) invalidStats()
+  return {
+    fired: count(item.fired),
+    open: count(item.open),
+    resolved: count(item.resolved),
+    wins: count(item.wins),
+    losses: count(item.losses),
+    expired: count(item.expired),
+    hitRate,
+    largestWin: parseExtreme(item.largestWin),
+    largestLoss: parseExtreme(item.largestLoss),
+  }
+}
+
+function parseStats(payload: unknown): Record<SiteStatsRange, SiteStats> {
+  if (!payload || typeof payload !== 'object') invalidStats()
+  const source = payload as Record<string, unknown>
+  const entries = STATS_RANGES.map(range => [range, parseWindowStats(source[range])] as const)
+  return Object.fromEntries(entries) as Record<SiteStatsRange, SiteStats>
+}
+
 export async function getSiteFeed(): Promise<SiteFeed> {
-  const [liveResult, winsResult] = await Promise.allSettled([getJson(LIVE_URL), getJson(WINS_URL)])
+  const [liveResult, winsResult, statsResult] = await Promise.allSettled([
+    getJson(LIVE_URL), getJson(WINS_URL), getJson(STATS_URL).then(parseStats),
+  ])
   const open = liveResult.status === 'fulfilled' ? parseOpen(liveResult.value) : []
   const wins = winsResult.status === 'fulfilled' ? parseWins(winsResult.value) : []
-  const reasons = [liveResult, winsResult]
+  const stats = statsResult.status === 'fulfilled' ? statsResult.value : undefined
+  const reasons = [liveResult, winsResult, statsResult]
     .filter(result => result.status === 'rejected')
     .map(result => (result as PromiseRejectedResult).reason as Error)
     .map(error => error?.message ?? 'unknown error')
@@ -108,6 +162,7 @@ export async function getSiteFeed(): Promise<SiteFeed> {
   return {
     open,
     wins,
+    stats,
     regime,
     lastSignalAt,
     updatedAt: new Date().toISOString(),

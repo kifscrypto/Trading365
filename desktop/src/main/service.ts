@@ -96,9 +96,13 @@ export class AppService {
         if (marketResult.status === 'fulfilled') state.market = marketResult.value.context
         if (successfulNews) state.news = newsResult.value.items
         // Mirror of the site. On failure keep the last good copy so the list
-        // does not blank out just because one poll failed.
-        if (siteResult.status === 'fulfilled') state.site = siteResult.value
-        else state.site = { ...state.site, error: (siteResult.reason as Error).message }
+        // does not blank out just because one poll failed. Stats are merged
+        // separately because that endpoint can fail while live signals succeed.
+        if (siteResult.status === 'fulfilled') {
+          state.site = { ...siteResult.value, stats: siteResult.value.stats ?? state.site.stats }
+        } else {
+          state.site = { ...state.site, error: (siteResult.reason as Error).message }
+        }
         state.sources = sources
         state.lastUpdated = new Date().toISOString()
         state.phase = sources.some(source => source.status === 'error' || source.status === 'stale') ? 'degraded' : 'ready'

@@ -308,32 +308,21 @@
 
   function performanceSummary() {
     const range = ui.summaryRange || '24h'
-    const rangeMs = range === '24h' ? 24 * 3600e3 : range === '7d' ? 7 * 24 * 3600e3 : null
-    const now = Date.now()
-    const withinRange = (iso) => rangeMs === null ? Boolean(iso) : Boolean(iso) && Date.parse(iso) >= now - rangeMs
-    const signals = appState.signals
-    const fired = signals.filter(signal => withinRange(signal.firedAt))
-    const resolved = signals.filter(signal => signal.closedAt && withinRange(signal.closedAt))
-    const wins = resolved.filter(signal => signal.status && signal.status.startsWith('tp'))
-    const losses = resolved.filter(signal => signal.status === 'sl')
-    const expired = resolved.filter(signal => signal.status === 'expired')
-    const open = signals.filter(signal => signal.status === 'open' && withinRange(signal.firedAt))
-    const decided = wins.length + losses.length
-    const hitRate = decided > 0 ? Math.round((wins.length / decided) * 100) : null
-    const moves = [...wins, ...losses].map(signal => ({ signal, move: signalMovePercent(signal) })).filter(entry => entry.move !== null)
-    const best = moves.reduce((a, b) => (a === null || b.move > a.move ? b : a), null)
-    const worst = moves.reduce((a, b) => (a === null || b.move < a.move ? b : a), null)
-    const label = (entry) => entry === null ? '—' : `${entry.move >= 0 ? '+' : ''}${entry.move.toFixed(1)}% <span class="perf-sym">${escapeHtml(entry.signal.symbol)}</span>`
+    const stats = appState.site?.stats?.[range] ?? null
+    const hitRate = stats?.hitRate == null ? null : Math.round(stats.hitRate)
+    const best = stats?.largestWin ?? null
+    const worst = stats?.largestLoss ?? null
+    const label = (entry) => entry === null ? '—' : `${entry.movePct >= 0 ? '+' : ''}${entry.movePct.toFixed(1)}% <span class="perf-sym">${escapeHtml(entry.symbol.replace(/USDT$/i, ''))}</span>`
     const title = range === '24h' ? '24-hour summary' : range === '7d' ? '7-day summary' : 'All-time summary'
     const rangeButton = (value, text) => `<button class="perf-range-btn ${range === value ? 'is-active' : ''}" type="button" data-summary-range="${value}" aria-pressed="${range === value}">${text}</button>`
     return `<section class="panel perf-summary" aria-label="${title}">
       <div class="panel-header"><h2 class="panel-title">${title}</h2><div class="perf-range" role="group" aria-label="Summary period">${rangeButton('24h', '24h')}${rangeButton('7d', '7d')}${rangeButton('all', 'All')}</div></div>
       <div class="perf-grid">
-        <div class="perf-item"><span>Fired</span><strong>${fired.length}</strong></div>
-        <div class="perf-item"><span>Wins</span><strong class="positive">${wins.length}</strong></div>
-        <div class="perf-item"><span>Losses</span><strong class="negative">${losses.length}</strong></div>
-        <div class="perf-item"><span>Expired</span><strong>${expired.length}</strong></div>
-        <div class="perf-item"><span>Open</span><strong>${open.length}</strong></div>
+        <div class="perf-item"><span>Fired</span><strong>${stats ? stats.fired : '—'}</strong></div>
+        <div class="perf-item"><span>Wins</span><strong class="positive">${stats ? stats.wins : '—'}</strong></div>
+        <div class="perf-item"><span>Losses</span><strong class="negative">${stats ? stats.losses : '—'}</strong></div>
+        <div class="perf-item"><span>Expired</span><strong>${stats ? stats.expired : '—'}</strong></div>
+        <div class="perf-item"><span>Open</span><strong>${stats ? stats.open : '—'}</strong></div>
         <div class="perf-item"><span>Hit rate</span><strong>${hitRate === null ? '—' : `${hitRate}%`}</strong></div>
         <div class="perf-item is-win"><span>Largest win</span><strong class="positive">${label(best)}</strong></div>
         <div class="perf-item is-loss"><span>Largest loss</span><strong class="negative">${label(worst)}</strong></div>

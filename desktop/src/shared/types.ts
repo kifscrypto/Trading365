@@ -170,10 +170,32 @@ export interface SiteWin {
   scannedAt: string
 }
 
+export type SiteStatsRange = '24h' | '7d' | 'all'
+
+export interface SiteExtreme {
+  symbol: string
+  /** Signed favourable move: targets are positive and stops are negative. */
+  movePct: number
+}
+
+/** Aggregate receipt outcomes for one performance-summary window. */
+export interface SiteStats {
+  fired: number
+  open: number
+  resolved: number
+  wins: number
+  losses: number
+  expired: number
+  hitRate: number | null
+  largestWin: SiteExtreme | null
+  largestLoss: SiteExtreme | null
+}
+
 /** Everything the app mirrors from the site's public endpoints. */
 export interface SiteFeed {
   open: SiteSignal[]
   wins: SiteWin[]
+  stats?: Record<SiteStatsRange, SiteStats>
   regime: string
   lastSignalAt: string | null
   updatedAt: string | null
