@@ -11,16 +11,21 @@ export type Verdict = "long" | "short" | "neutral"
 export type Book = "combined" | "short" | "long"
 
 export interface LiveSignal {
-  id: number // scanner_signals.id — lets the client detect a genuinely new signal
+  id: number // fire/scan epoch-ms — lets the client detect a genuinely new signal
+  source: "alert" | "candidate"
+  sourceId: number // database id within the source table identified by source + direction
   pair: string
   exchange: string // friendly label e.g. "OKX", shown under the pair on /live
   direction: "long" | "short"
   entry: number
+  stop: number | null
   tp1: boolean
   tp2: boolean
   tp3: boolean
+  tp4: boolean
+  tp5: boolean
   closeResult: number | null // signed favourable move %, null = still open
-  score: number
+  score: number | null
   time: string // ISO
   live: boolean // fired very recently, still open
 }

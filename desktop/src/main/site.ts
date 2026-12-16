@@ -1,5 +1,6 @@
 import type {
-  Direction, SiteExtreme, SiteFeed, SiteSignal, SiteStats, SiteStatsRange, SiteWin,
+  Candle, Direction, SignalStatus, SiteExtreme, SiteFeed, SiteSignal, SiteSignalDetail,
+  SiteSignalSource, SiteStats, SiteStatsRange, SiteWin,
 } from '../shared/types'
 
 /**
@@ -11,19 +12,16 @@ import type {
  *   /api/live              -> open signals (what /dashboard renders)
  *   /api/scanner/wins      -> resolved signals that reached a target
  *   /api/desk/stats        -> aggregate receipt outcomes for all summary ranges
+ *   /api/desk/signal       -> lazy chart candles and fire-time reasoning
  */
 const LIVE_URL = 'https://trading365.org/api/live'
 const WINS_URL = 'https://trading365.org/api/scanner/wins'
 const STATS_URL = 'https://trading365.org/api/desk/stats'
+const SIGNAL_URL = 'https://trading365.org/api/desk/signal'
 const STATS_RANGES = ['24h', '7d', 'all'] as const
 
-/**
- * The site's tier ladder is fixed: targets at 1.5% / 2.5% / 4% / 6% / 8% and a
- * 2% stop. /api/live sends only entry + tp1..tp3 flags, so the levels are
- * reconstructed from that same model — this is arithmetic, not a guess.
- */
+/** The site's fixed target ladder; protective stops come from each stored row. */
 const TIERS = [1.5, 2.5, 4, 6, 8]
-const STOP_PCT = 2
 
 function targetsFor(entry: number, side: Direction): number[] {
   const sign = side === 'short' ? -1 : 1
@@ -40,6 +38,7 @@ async function getJson(url: string): Promise<unknown> {
 }
 
 function number(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
   const parsed = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(parsed) ? parsed : null
 }
@@ -56,17 +55,19 @@ function parseOpen(payload: unknown): SiteSignal[] {
     const firedAt = typeof item.time === 'string' ? item.time : ''
     const exchange = typeof item.exchange === 'string' ? item.exchange : ''
     if (!symbol || !side || entry === null || !firedAt || Number.isNaN(Date.parse(firedAt))) return []
-    const hits = [item.tp1, item.tp2, item.tp3].filter(Boolean).length
+    const hits = [item.tp1, item.tp2, item.tp3, item.tp4, item.tp5].filter(Boolean).length
     return [{
       id: String(item.id ?? `${symbol}-${firedAt}`),
+      source: item.source === 'candidate' ? 'candidate' : 'alert',
+      sourceId: number(item.sourceId) ?? 0,
       symbol,
       exchange,
       side,
       entry,
-      stop: entry * (1 + (side === 'short' ? STOP_PCT : -STOP_PCT) / 100),
+      stop: number(item.stop),
       targets: targetsFor(entry, side),
       hits,
-      score: score ?? 0,
+      score,
       firedAt,
       live: item.live === true,
     }]
@@ -167,5 +168,84 @@ export async function getSiteFeed(): Promise<SiteFeed> {
     lastSignalAt,
     updatedAt: new Date().toISOString(),
     error: reasons.length ? reasons.join('; ') : null,
+  }
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+function priceList(value: unknown): number[] {
+  return Array.isArray(value) ? value.map(number).filter((item): item is number => item !== null) : []
+}
+
+function candles(value: unknown): Candle[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(row => {
+    const item = row as Record<string, unknown>
+    const time = number(item.time)
+    const open = number(item.open)
+    const high = number(item.high)
+    const low = number(item.low)
+    const close = number(item.close)
+    const volume = number(item.volume)
+    if (time === null || open === null || high === null || low === null || close === null || volume === null) return []
+    return [{ time, open, high, low, close, volume }]
+  })
+}
+
+function detailStatus(value: unknown): SignalStatus {
+  return ['open', 'tp1', 'tp2', 'tp3', 'tp4', 'tp5', 'sl', 'expired'].includes(String(value))
+    ? value as SignalStatus
+    : 'open'
+}
+
+export async function getSiteSignal(
+  source: SiteSignalSource,
+  sourceId: number,
+  side: Direction,
+): Promise<SiteSignalDetail> {
+  if (!['alert', 'candidate'].includes(source) || !Number.isSafeInteger(sourceId) || sourceId <= 0 || !['long', 'short'].includes(side)) {
+    throw new Error('Invalid mirrored signal identity. Refresh the live signals and try again.')
+  }
+  const url = new URL(SIGNAL_URL)
+  url.searchParams.set('source', source)
+  url.searchParams.set('id', String(sourceId))
+  url.searchParams.set('side', side)
+  const payload = await getJson(url.toString())
+  const item = payload as Record<string, unknown>
+  const symbol = typeof item.symbol === 'string' ? item.symbol : ''
+  const entry = number(item.entry)
+  const firedAt = typeof item.firedAt === 'string' ? item.firedAt : ''
+  if (!symbol || entry === null || !firedAt || Number.isNaN(Date.parse(firedAt))) {
+    throw new Error('Invalid signal detail response from trading365.org')
+  }
+  return {
+    id: String(item.id ?? sourceId),
+    source,
+    sourceId,
+    symbol,
+    exchange: typeof item.exchange === 'string' ? item.exchange : '',
+    side,
+    entry,
+    stop: number(item.stop),
+    targets: priceList(item.targets),
+    hits: number(item.hits) ?? 0,
+    score: number(item.score),
+    firedAt,
+    live: item.live === true,
+    status: detailStatus(item.status),
+    closedAt: typeof item.closedAt === 'string' ? item.closedAt : null,
+    currentPrice: number(item.currentPrice),
+    change24h: number(item.change24h),
+    exitPrice: number(item.exitPrice),
+    movePct: number(item.movePct),
+    rawScore: number(item.rawScore),
+    marketCondition: typeof item.marketCondition === 'string' ? item.marketCondition : null,
+    setupReasons: stringList(item.setupReasons),
+    entryReasons: stringList(item.entryReasons),
+    candles1h: candles(item.candles1h),
+    candles4h: candles(item.candles4h),
+    chartError: typeof item.chartError === 'string' ? item.chartError : null,
   }
 }

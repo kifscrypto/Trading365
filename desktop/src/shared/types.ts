@@ -144,19 +144,40 @@ export interface AppState {
   license: LicenseState
 }
 
+export type SiteSignalSource = 'alert' | 'candidate'
+
 /** A signal currently published by the trading365.org scanner. */
 export interface SiteSignal {
   id: string
+  source: SiteSignalSource
+  sourceId: number
   symbol: string
   exchange: string
   side: Direction
   entry: number
-  stop: number
+  stop: number | null
   targets: number[]
   hits: number
-  score: number
+  score: number | null
   firedAt: string
   live: boolean
+}
+
+/** Lazily loaded chart and fire-time reasoning for one mirrored site signal. */
+export interface SiteSignalDetail extends SiteSignal {
+  status: SignalStatus
+  closedAt: string | null
+  currentPrice: number | null
+  change24h: number | null
+  exitPrice: number | null
+  movePct: number | null
+  rawScore: number | null
+  marketCondition: string | null
+  setupReasons: string[]
+  entryReasons: string[]
+  candles1h: Candle[]
+  candles4h: Candle[]
+  chartError: string | null
 }
 
 /** A resolved signal that reached at least TP1, as published by the site. */
@@ -238,6 +259,7 @@ export interface T365Api {
   getPartners(): Promise<readonly Partner[]>
   getState(): Promise<AppState>
   refresh(): Promise<AppState>
+  getSiteSignal(source: SiteSignalSource, sourceId: number, side: Direction): Promise<SiteSignalDetail>
   toggleWatchlist(symbol: string): Promise<AppState>
   toggleAlert(signalId: string): Promise<AppState>
   importCalendar(): Promise<AppState>

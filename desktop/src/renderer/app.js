@@ -7,7 +7,11 @@
   const engineStatus = document.querySelector('#engine-status')
   const engineDot = document.querySelector('#engine-dot')
   const signalCount = document.querySelector('#signal-count')
-  const ui = { view: 'overview', selectedKey: '', directionFilter: 'all', newsQuery: '', newsCategory: 'all', summaryRange: '24h' }
+  const ui = { view: 'overview', selectedKey: '', directionFilter: 'all', newsQuery: '', newsCategory: 'all', summaryRange: '24h', chartRange: '4h' }
+  const siteDetails = new Map()
+  const siteDetailLoadedAt = new Map()
+  const siteDetailErrors = new Map()
+  const siteDetailLoading = new Set()
   let appState = null
   let updateInfo = null
   let updateStatus = null
@@ -50,10 +54,12 @@
   }
 
   function formatTime(value, includeDate = false) {
-    if (!value || Number.isNaN(Date.parse(value))) return '—'
+    if (!value) return '—'
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return '—'
     return new Intl.DateTimeFormat('en-GB', includeDate
       ? { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }
-      : { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }).format(new Date(value))
+      : { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }).format(date)
   }
 
   function relativeTime(value) {
@@ -76,11 +82,38 @@
     return appState.signals.filter(signal => signal.status === 'open')
   }
 
+  function siteKey(signal) {
+    return Number.isSafeInteger(signal.sourceId) && signal.sourceId > 0
+      ? `site:${signal.source}:${signal.side}:${signal.sourceId}`
+      : `site:legacy:${signal.id}`
+  }
+
+  function tradeFor(item) {
+    if (item?.kind === 'signal') return item.signal
+    if (item?.kind === 'site') return item.detail
+    return null
+  }
+
+  function symbolFor(item) {
+    return item?.kind === 'signal' ? item.signal.symbol : item?.kind === 'site' ? item.signal.symbol : item?.asset?.symbol ?? ''
+  }
+
+  function exitFor(trade) {
+    if (Number.isFinite(trade?.exitPrice)) return trade.exitPrice
+    if (trade?.status?.startsWith('tp')) return trade.targets?.[Number(trade.status.slice(2)) - 1] ?? null
+    if (trade?.status === 'sl') return trade.stop
+    return null
+  }
+
   function selectionFor(key) {
     if (key.startsWith('signal:')) {
       const id = key.slice(7)
       const signal = appState.signals.find(item => item.id === id)
       if (signal) return { kind: 'signal', signal, asset: appState.assets.find(asset => asset.symbol === signal.symbol && asset.exchange === signal.exchange) }
+    }
+    if (key.startsWith('site:')) {
+      const signal = appState.site?.open.find(item => siteKey(item) === key)
+      if (signal) return { kind: 'site', signal, detail: siteDetails.get(siteKey(signal)) ?? null }
     }
     if (key.startsWith('asset:')) {
       const [, exchange, symbol] = key.split(':')
@@ -153,62 +186,131 @@
     return `<section class="panel" aria-labelledby="active-signals-title"><div class="panel-header"><h2 class="panel-title" id="active-signals-title">${icons.signal}Fired signals</h2><span class="panel-meta">${openSignals().length} OPEN</span></div>${signalRows()}${assetRows()}<div class="signal-footer">Candidates and market assets are not fired trades. Entries require every model gate.</div></section>`
   }
 
-  function chartSvg(candles, item) {
-    if (!candles?.length) return '<div class="empty-state"><strong>No chart candles</strong><p>The selected provider has not returned candle data for this asset.</p></div>'
-    const width = 760, height = 258, left = 34, right = 76, top = 18, bottom = 34
+  function chartSvg(candles, item, range) {
+    const trade = tradeFor(item)
+    const exitPrice = exitFor(trade)
+    if (!candles?.length) {
+      const message = trade?.chartError || 'The selected provider has not returned candle data for this timeframe.'
+      return `<div class="empty-state"><strong>No chart candles</strong><p>${escapeHtml(message)}</p></div>`
+    }
+    const width = 760, height = 292, left = 34, right = 76, top = 22, bottom = 34
     const plotWidth = width - left - right, plotHeight = height - top - bottom
     const points = candles.slice(-60)
-    const signal = item.kind === 'signal' ? item.signal : null
-    const levels = signal ? [signal.entry, signal.stop, signal.targets[0]] : []
-    const values = [...points.map(candle => candle.close), ...levels]
+    const targets = trade?.targets?.filter(Number.isFinite) ?? []
+    const levels = trade ? [trade.entry, trade.stop, ...targets].filter(Number.isFinite) : []
+    const values = [...points.flatMap(candle => [candle.high, candle.low]), ...levels]
     const minimum = Math.min(...values), maximum = Math.max(...values)
-    const padding = (maximum - minimum || Math.max(maximum * .01, 1)) * .12
+    const padding = (maximum - minimum || Math.max(maximum * .01, 1)) * .1
     const low = minimum - padding, high = maximum + padding
-    const x = index => left + index * plotWidth / Math.max(points.length - 1, 1)
     const y = value => top + (high - value) * plotHeight / (high - low)
-    const line = points.map((candle, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)},${y(candle.close).toFixed(1)}`).join(' ')
-    const color = signal?.side === 'short' ? '#ff6b79' : '#3df08a'
-    const area = `${line} L${x(points.length - 1).toFixed(1)},${top + plotHeight} L${left},${top + plotHeight} Z`
+    const candleDuration = range === '1h' ? 3_600_000 : 4 * 3_600_000
+    const firstTime = points[0].time, lastTime = points.at(-1).time
+    const domainEnd = lastTime + candleDuration
+    const xTime = time => left + (time - firstTime) * plotWidth / Math.max(domainEnd - firstTime, 1)
+    const x = index => xTime(points[index].time + candleDuration / 2)
+    const eventInRange = time => {
+      const stamp = new Date(time).getTime()
+      return Number.isFinite(stamp) && stamp >= firstTime && stamp <= domainEnd
+    }
+    const eventX = time => xTime(new Date(time).getTime())
     const grids = Array.from({ length: 5 }, (_, index) => {
       const lineY = top + index * plotHeight / 4
       const value = high - index * (high - low) / 4
       return `<line class="chart-grid" x1="${left}" y1="${lineY}" x2="${left + plotWidth}" y2="${lineY}"/><text class="chart-label" x="${left + plotWidth + 10}" y="${lineY + 3}">${formatPrice(value)}</text>`
     }).join('')
-    const level = (value, className, label) => `<line class="${className}" x1="${left}" y1="${y(value)}" x2="${left + plotWidth}" y2="${y(value)}"/><text class="chart-label" x="${left + 5}" y="${y(value) - 5}">${label}</text>`
-    const symbol = signal?.symbol ?? item.asset.symbol
-    return `<svg class="price-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(symbol)} 4H candle chart${signal ? ` with entry ${formatPrice(signal.entry)}, stop ${formatPrice(signal.stop)}, first target ${formatPrice(signal.targets[0])}` : ''}.">${grids}<path class="chart-area" d="${area}" fill="${color}"/><path class="chart-line ${signal?.side === 'short' ? 'short' : ''}" d="${line}"/>${signal ? level(signal.entry, 'chart-entry', 'ENTRY') + level(signal.stop, 'chart-stop', 'STOP') + level(signal.targets[0], 'chart-target', 'TP1') : ''}<text class="chart-label" x="${left}" y="${height - 8}">${formatTime(points[0].time, true)}</text><text class="chart-label" x="${left + plotWidth - 70}" y="${height - 8}">${formatTime(points.at(-1).time, true)}</text></svg>`
+    const candleWidth = Math.max(2, Math.min(7, plotWidth / points.length * .58))
+    const candleMarkup = points.map((candle, index) => {
+      const tone = candle.close >= candle.open ? 'up' : 'down'
+      const centre = x(index)
+      const bodyTop = Math.min(y(candle.open), y(candle.close))
+      const bodyHeight = Math.max(1, Math.abs(y(candle.open) - y(candle.close)))
+      return `<line class="chart-wick ${tone}" x1="${centre}" y1="${y(candle.high)}" x2="${centre}" y2="${y(candle.low)}"/><rect class="chart-body ${tone}" x="${centre - candleWidth / 2}" y="${bodyTop}" width="${candleWidth}" height="${bodyHeight}"/>`
+    }).join('')
+    const level = (value, className, label, hit = false, labelOffset = 5) => Number.isFinite(value)
+      ? `<line class="${className} ${hit ? 'is-hit' : ''}" x1="${left}" y1="${y(value)}" x2="${left + plotWidth}" y2="${y(value)}"/><text class="chart-level-label ${className}-label" x="${left + labelOffset}" y="${y(value) - 5}">${label}</text>`
+      : ''
+    const hitCount = trade?.status?.startsWith('tp') ? Number(trade.status.slice(2)) : trade?.hits ?? 0
+    let tradeMarkup = ''
+    if (trade) {
+      tradeMarkup += level(trade.entry, 'chart-entry', 'ENTRY')
+      tradeMarkup += level(trade.stop, 'chart-stop', 'STOP')
+      tradeMarkup += targets.map((target, index) => level(target, 'chart-target', `TP${index + 1}`, index < hitCount, 5 + index * 34)).join('')
+      if (eventInRange(trade.firedAt)) {
+        const firedX = eventX(trade.firedAt)
+        const eventLabel = trade.source === 'candidate' ? 'SCANNED' : 'FIRED'
+        tradeMarkup += `<line class="chart-fired" x1="${firedX}" y1="${top}" x2="${firedX}" y2="${top + plotHeight}"/><text class="chart-fired-label" x="${Math.min(firedX + 5, left + plotWidth - 43)}" y="${top + 10}">${eventLabel}</text><circle class="chart-entry-dot" cx="${firedX}" cy="${y(trade.entry)}" r="3"/>`
+      }
+      if (Number.isFinite(exitPrice) && trade.closedAt && eventInRange(trade.closedAt)) {
+        const exitX = eventX(trade.closedAt)
+        const exitY = y(exitPrice)
+        tradeMarkup += `<circle class="chart-exit-dot" cx="${exitX}" cy="${exitY}" r="4"/><text class="chart-exit-label" x="${Math.min(exitX + 6, left + plotWidth - 35)}" y="${exitY - 7}">EXIT</text>`
+      }
+    }
+    const symbol = symbolFor(item)
+    const description = trade
+      ? ` with entry ${formatPrice(trade.entry)}, stop ${formatPrice(trade.stop)}, targets ${targets.map(formatPrice).join(', ')}${Number.isFinite(exitPrice) ? `, exit ${formatPrice(exitPrice)}` : ''}`
+      : ''
+    return `<svg class="price-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(symbol)} ${range.toUpperCase()} candle chart${escapeHtml(description)}.">${grids}${candleMarkup}${tradeMarkup}<text class="chart-label" x="${left}" y="${height - 8}">${formatTime(points[0].time, true)}</text><text class="chart-label" x="${left + plotWidth - 70}" y="${height - 8}">${formatTime(points.at(-1).time, true)}</text></svg>`
   }
 
   function actionButtons(item) {
-    const asset = item.kind === 'signal' ? item.asset : item.asset
-    const symbol = item.kind === 'signal' ? item.signal.symbol : asset.symbol
+    const symbol = symbolFor(item)
     const watched = appState.watchlist.includes(symbol)
     const signal = item.kind === 'signal' ? item.signal : null
     const alerted = signal && appState.alertedSignalIds.includes(signal.id)
-    return `<div class="chart-actions"><button class="button ${watched ? 'is-on' : ''}" type="button" data-watch="${escapeHtml(symbol)}" aria-pressed="${watched}" ${!canUseLiveFeatures() ? 'disabled' : ''}>${icons.star}Watchlist</button>${signal ? `<button class="button ${alerted ? 'is-on' : ''}" type="button" data-alert="${escapeHtml(signal.id)}" aria-pressed="${alerted}" ${!canUseLiveFeatures() ? 'disabled' : ''}>${icons.bell}Alert</button>` : ''}<button class="button button-primary" type="button" data-view="signals">Full analysis${icons.arrow}</button></div>`
+    return `<div class="chart-actions"><button class="button ${watched ? 'is-on' : ''}" type="button" data-watch="${escapeHtml(symbol)}" aria-pressed="${watched}" ${!canUseLiveFeatures() ? 'disabled' : ''}>${icons.star}Watchlist</button>${signal ? `<button class="button ${alerted ? 'is-on' : ''}" type="button" data-alert="${escapeHtml(signal.id)}" aria-pressed="${alerted}" ${!canUseLiveFeatures() ? 'disabled' : ''}>${icons.bell}Alert</button>` : ''}${item.kind === 'site' ? '<button class="button" type="button" data-action="reload-site">Refresh chart</button>' : ''}<button class="button button-primary" type="button" data-view="signals">Full analysis${icons.arrow}</button></div>`
   }
 
   function chartPanel(item, full = false) {
-    const signal = item.kind === 'signal' ? item.signal : null
-    const asset = item.kind === 'signal' ? item.asset : item.asset
-    if (!asset && !signal) return ''
-    const symbol = signal?.symbol ?? asset.symbol
-    const exchange = signal?.exchange ?? asset.exchange
-    const price = signal?.currentPrice ?? asset.price
-    const change = asset?.change24h ?? 0
-    const candles = signal?.candles4h ?? asset?.candles4h
-    return `<section class="panel" aria-labelledby="chart-panel-title"><div class="panel-header"><h2 class="panel-title" id="chart-panel-title">${signal ? 'Fired signal workspace' : 'Asset workspace'}</h2><span class="panel-meta">4H MODEL · 1H ENTRY</span></div><div class="panel-body">
-      <div class="asset-header"><div class="asset-identity"><span class="asset-dot">${escapeHtml(symbol.slice(0, 2))}</span><div><h3 class="asset-name">${escapeHtml(symbol)}/USDT ${signal ? directionBadge(signal.side) : '<span class="badge">Asset</span>'}</h3><p class="asset-exchange">${escapeHtml(exchange)} · public provider data</p></div></div><div class="asset-price"><strong>${formatPrice(price)}</strong><span class="${change >= 0 ? 'positive' : 'negative'}">${formatPercent(change)} / 24H</span></div></div>
-      <div class="chart-toolbar"><div class="timeframes" aria-label="Chart timeframe"><span class="timeframe">1H</span><span class="timeframe is-active">4H</span><span class="timeframe">1D</span></div><div class="chart-legend"><span><i class="legend-line"></i>Price</span>${signal ? '<span><i class="legend-line red"></i>Stop</span>' : ''}</div></div>
-      <figure class="chart-figure">${chartSvg(candles, item)}<figcaption class="chart-caption"><span>Actual cached provider candles · times UTC</span><span>${signal ? `Fired ${formatTime(signal.firedAt, true)}` : 'No fired entry implied'}</span></figcaption></figure>
-      ${signal ? `<div class="risk-grid"><div class="risk-item"><span>Entry</span><strong>${formatPrice(signal.entry)}</strong></div><div class="risk-item"><span>Stop</span><strong class="negative">${formatPrice(signal.stop)}</strong></div><div class="risk-item"><span>First target</span><strong class="positive">${formatPrice(signal.targets[0])}</strong></div></div>${full ? `<div class="targets-list">${signal.targets.map((target, index) => `<div class="target"><span>TP${index + 1}</span><strong>${formatPrice(target)}</strong></div>`).join('')}</div>` : ''}` : `<div class="risk-grid"><div class="risk-item"><span>Funding</span><strong>${formatPercent(asset.funding * 100, 4)}</strong></div><div class="risk-item"><span>Open interest</span><strong>${formatCompact(asset.openInterest)}</strong></div><div class="risk-item"><span>24H volume</span><strong>${formatCompact(asset.volume24h)}</strong></div></div>`}
+    const site = item.kind === 'site'
+    const trade = tradeFor(item)
+    const asset = item.asset ?? null
+    const summary = site ? item.signal : trade
+    if (site && !trade) {
+      const loading = siteDetailLoading.has(ui.selectedKey)
+      const error = siteDetailErrors.get(siteKey(summary))
+      return `<section class="panel" id="signal-workspace" aria-labelledby="chart-panel-title"><div class="panel-header"><h2 class="panel-title" id="chart-panel-title">Live signal workspace</h2><span class="panel-meta">4H MODEL · 1H ENTRY</span></div><div class="panel-body"><div class="asset-header"><div class="asset-identity"><span class="asset-dot">${escapeHtml(summary.symbol.slice(0, 2))}</span><div><h3 class="asset-name">${escapeHtml(summary.symbol)}/USDT ${directionBadge(summary.side)}</h3><p class="asset-exchange">${escapeHtml(summary.exchange)} · trading365.org</p></div></div><div class="asset-price"><strong>${formatPrice(summary.entry)}</strong><span>ENTRY</span></div></div><div class="empty-state"><strong>${loading ? 'Loading chart and rationale…' : error ? 'Chart could not be loaded' : 'Signal details unavailable'}</strong><p>${escapeHtml(loading ? 'Fetching the stored entry, targets, reasons, and exchange candles.' : error || 'Refresh the live signals, then select this card again.')}</p>${!loading && error ? '<button class="button" type="button" data-action="reload-site">Try again</button>' : ''}</div></div></section>`
+    }
+    if (!asset && !trade) return ''
+    const symbol = trade?.symbol ?? asset.symbol
+    const exchange = trade?.exchange ?? asset.exchange
+    const price = trade?.currentPrice ?? asset?.price ?? null
+    const change = trade?.change24h ?? asset?.change24h ?? null
+    const candidate = trade?.source === 'candidate'
+    const range = trade && ui.chartRange === '1h' && trade.candles1h?.length ? '1h' : '4h'
+    const candles = trade ? range === '1h' ? trade.candles1h : trade.candles4h : asset.candles4h
+    const exitPrice = exitFor(trade)
+    const hitCount = trade?.status?.startsWith('tp') ? Number(trade.status.slice(2)) : trade?.hits ?? 0
+    const title = site ? candidate ? 'Candidate workspace' : 'Live signal workspace' : trade ? 'Fired signal workspace' : 'Asset workspace'
+    const detailLoading = site && siteDetailLoading.has(ui.selectedKey)
+    const detailError = site ? siteDetailErrors.get(siteKey(summary)) : null
+    const timeframeButtons = (trade ? ['1h', '4h'] : ['4h']).map(value => {
+      const available = value === '4h' ? trade?.candles4h?.length || asset?.candles4h?.length : trade?.candles1h?.length
+      return `<button class="timeframe ${range === value ? 'is-active' : ''}" type="button" data-chart-range="${value}" aria-pressed="${range === value}" ${!available ? 'disabled' : ''}>${value.toUpperCase()}</button>`
+    }).join('')
+    const riskGrid = trade
+      ? `<div class="risk-grid"><div class="risk-item"><span>${candidate ? 'Reference entry' : 'Entry'}</span><strong>${formatPrice(trade.entry)}</strong></div><div class="risk-item"><span>Protective stop</span><strong class="negative">${formatPrice(trade.stop)}</strong></div><div class="risk-item"><span>${Number.isFinite(exitPrice) ? `Exit · ${trade.status.toUpperCase()}` : 'Next exit'}</span><strong class="positive">${Number.isFinite(exitPrice) ? formatPrice(exitPrice) : trade.targets?.length ? `TP1 · ${formatPrice(trade.targets[0])}` : '—'}</strong></div></div>${full ? `<div class="targets-heading"><span>Planned exits</span><span>${hitCount}/${trade.targets.length} reached</span></div><div class="targets-list">${trade.targets.map((target, index) => `<div class="target ${index < hitCount ? 'is-hit' : ''}"><span>TP${index + 1}${index < hitCount ? ' · HIT' : ''}</span><strong>${formatPrice(target)}</strong></div>`).join('')}</div>` : ''}`
+      : `<div class="risk-grid"><div class="risk-item"><span>Funding</span><strong>${formatPercent(asset.funding * 100, 4)}</strong></div><div class="risk-item"><span>Open interest</span><strong>${formatCompact(asset.openInterest)}</strong></div><div class="risk-item"><span>24H volume</span><strong>${formatCompact(asset.volume24h)}</strong></div></div>`
+    return `<section class="panel" id="signal-workspace" aria-labelledby="chart-panel-title"><div class="panel-header"><h2 class="panel-title" id="chart-panel-title">${title}</h2><span class="panel-meta">${detailLoading ? 'UPDATING · ' : ''}${range.toUpperCase()} CHART · 4H MODEL · 1H ENTRY</span></div><div class="panel-body">
+      <div class="asset-header"><div class="asset-identity"><span class="asset-dot">${escapeHtml(symbol.slice(0, 2))}</span><div><h3 class="asset-name">${escapeHtml(symbol)}/USDT ${trade ? directionBadge(trade.side) : '<span class="badge">Asset</span>'}${candidate ? '<span class="badge badge-gold">Candidate</span>' : ''}</h3><p class="asset-exchange">${escapeHtml(exchange)} · ${site ? 'trading365.org + exchange candles' : 'public provider data'}</p></div></div><div class="asset-price"><strong>${formatPrice(price)}</strong><span class="${(change ?? 0) >= 0 ? 'positive' : 'negative'}">${formatPercent(change)} / 24H</span></div></div>
+      <div class="chart-toolbar"><div class="timeframes" aria-label="Chart timeframe">${timeframeButtons}</div><div class="chart-legend"><span><i class="legend-line blue"></i>Entry</span>${trade ? '<span><i class="legend-line"></i>Targets</span><span><i class="legend-line red"></i>Stop</span>' : ''}</div></div>
+      <figure class="chart-figure">${chartSvg(candles, item, range)}<figcaption class="chart-caption"><span>Actual ${escapeHtml(exchange)} candles · times UTC</span><span>${trade ? `${candidate ? 'Scanned' : 'Fired'} ${formatTime(trade.firedAt, true)}` : 'No fired entry implied'}</span></figcaption></figure>
+      ${detailError ? `<p class="chart-warning">Showing the last successful chart. ${escapeHtml(detailError)}</p>` : ''}
+      ${riskGrid}
       ${actionButtons(item)}
     </div></section>`
   }
 
   function scorePanel(item) {
+    if (item.kind === 'site') {
+      const summary = item.signal
+      const detail = item.detail
+      const loading = siteDetailLoading.has(ui.selectedKey)
+      const reasonGroup = (title, reasons) => `<div class="reason-group"><h3>${title}</h3>${reasons.length ? `<div class="reason-list">${reasons.map(reason => `<span class="reason-chip ${summary.side === 'short' ? 'short' : ''}">${escapeHtml(reason)}</span>`).join('')}</div>` : '<p>No reasons were stored for this stage.</p>'}</div>`
+      return `<section class="panel" aria-labelledby="score-title"><div class="panel-header"><h2 class="panel-title" id="score-title">Why this ${summary.source === 'candidate' ? 'candidate' : 'setup'}</h2>${directionBadge(summary.side)}</div><div class="panel-body"><div class="score-total"><strong>${detail?.score ?? summary.score ?? '—'}<span class="dim">/15</span></strong><span>${summary.source === 'candidate' ? 'Candidate score · not fired' : 'Fired model score'}</span></div>${!detail ? `<div class="empty-state"><strong>${loading ? 'Loading stored reasons…' : 'Reasons unavailable'}</strong><p>${escapeHtml(siteDetailErrors.get(siteKey(summary)) || 'Select the signal again to retry.')}</p></div>` : `${reasonGroup('4H setup', detail.setupReasons)}${reasonGroup('1H entry triggers', detail.entryReasons)}<p class="reason-note">Recorded at signal time. No score factors are recalculated from current prices.</p>`}</div><div class="context-block"><h3>Market context</h3><div class="context-rows"><div class="context-row"><span>BTC regime at signal</span><strong>${escapeHtml(detail?.marketCondition ?? appState.site?.regime ?? 'unknown')}</strong></div>${detail?.rawScore !== null && detail?.rawScore !== undefined && detail.rawScore !== detail.score ? `<div class="context-row"><span>Raw / adjusted score</span><strong>${detail.rawScore} / ${detail.score ?? '—'}</strong></div>` : ''}<div class="context-row"><span>Setup / entry timeframe</span><strong>4H / 1H</strong></div><div class="context-row"><span>Source</span><strong>trading365.org</strong></div></div></div></section>`
+    }
     const signal = item.kind === 'signal' ? item.signal : null
-    const asset = item.kind === 'signal' ? item.asset : item.asset
+    const asset = item.asset
     const score = signal ? null : appState.market.regime === 'uptrend' ? asset?.longScore : asset?.shortScore
     const factors = signal?.factors ?? score?.factors ?? []
     const scoreValue = signal?.score ?? score?.adjustedScore
@@ -262,7 +364,7 @@
     const paywall = appState.license.status === 'expired' ? paywallPanel() : ''
     if (!appState.assets.length) return emptyWorkspace(paywall)
     const item = selectedItem()
-    return `${viewHeader('Market overview', 'Live public data, your local scanner, and the context around it.')}${paywall}${regimeBanner()}${marketStats()}${performanceSummary()}${siteSignalsPanel()}<div class="overview-grid">${signalsPanel()}<div class="overview-center">${item ? chartPanel(item) : ''}</div>${item ? compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div>`
+    return `${viewHeader('Market overview', 'Live public data, your local scanner, and the context around it.')}${paywall}${regimeBanner()}${marketStats()}${performanceSummary()}${siteSignalsPanel()}<div class="overview-grid">${signalsPanel()}<div class="overview-center">${item ? chartPanel(item, item.kind === 'site') : ''}</div>${item ? (item.kind === 'site' ? scorePanel(item) : '') + compactNews(symbolFor(item)) : ''}</div>`
   }
 
   function directionFilters() {
@@ -285,16 +387,18 @@
     const site = appState.site || { open: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null }
     const meta = site.error ? 'LAST KNOWN' : `UPDATED ${relativeTime(site.updatedAt)}`
     const rows = site.open.map(signal => {
+      const key = siteKey(signal)
+      const selected = key === ui.selectedKey
       const chips = signal.targets.map((target, index) => {
         const hit = index < signal.hits
         return `<span class="tp-chip ${hit ? 'is-hit' : ''}" title="TP${index + 1} ${formatPrice(target)}">TP${index + 1} ${formatPercent((index === 0 ? -1.5 : index === 1 ? -2.5 : index === 2 ? -4 : index === 3 ? -6 : -8) * (signal.side === 'short' ? 1 : -1), 1)}</span>`
       }).join('')
-      return `<article class="site-row">
-        <div class="site-row-top"><span class="site-pair">${escapeHtml(signal.symbol)}</span>${directionBadge(signal.side)}<span class="site-exchange">${escapeHtml(signal.exchange.toUpperCase())}</span></div>
-        <div class="site-levels"><div><span>Entry</span><strong>${formatPrice(signal.entry)}</strong></div><div><span>Stop</span><strong class="negative">${formatPrice(signal.stop)}</strong></div><div><span>Score</span><strong>${signal.score}/15</strong></div></div>
-        <div class="site-tps">${chips}</div>
-        <div class="site-row-foot"><span>4H · fired ${relativeTime(signal.firedAt)}</span><span>${signal.hits}/5 targets hit</span></div>
-      </article>`
+      return `<button class="site-row ${selected ? 'is-selected' : ''}" type="button" data-key="${escapeHtml(key)}" aria-pressed="${selected}" aria-label="View ${escapeHtml(signal.symbol)} ${signal.side} chart, exits, and rationale">
+        <span class="site-row-top"><span class="site-pair">${escapeHtml(signal.symbol)}</span>${directionBadge(signal.side)}${signal.source === 'candidate' ? '<span class="badge badge-gold">Candidate</span>' : ''}<span class="site-exchange">${escapeHtml(signal.exchange.toUpperCase())}</span></span>
+        <span class="site-levels"><span><span>Entry</span><strong>${formatPrice(signal.entry)}</strong></span><span><span>Stop</span><strong class="negative">${formatPrice(signal.stop)}</strong></span><span><span>Score</span><strong>${signal.score ?? '—'}/15</strong></span></span>
+        <span class="site-tps">${chips}</span>
+        <span class="site-row-foot"><span>4H · ${signal.source === 'candidate' ? 'scanned' : 'fired'} ${relativeTime(signal.firedAt)}</span><span>${signal.hits}/5 targets</span><span class="site-row-action">Chart ${icons.arrow}</span></span>
+      </button>`
     }).join('')
     const body = site.open.length
       ? `<div class="site-list">${rows}</div>`
@@ -302,7 +406,7 @@
     return `<section class="panel site-panel" aria-label="Live signals from trading365.org">
       <div class="panel-header"><h2 class="panel-title">Live signals</h2><span class="panel-meta">${site.open.length} OPEN · ${escapeHtml(meta)}</span></div>
       ${body}
-      <p class="site-note">Mirrored from trading365.org · the site scanner is the source of truth</p>
+      <p class="site-note">Select any signal for its chart, entry, exits, stop, and stored rationale · mirrored from trading365.org</p>
     </section>`
   }
 
@@ -333,7 +437,7 @@
   function renderSignals() {
     const item = selectedItem()
     const main = item ? chartPanel(item, true) : '<section class="panel empty-state"><strong>No asset selected</strong><p>Refresh to load the local market universe.</p></section>'
-    return `${viewHeader('Signal workspace', 'Fired entries, candidate scores, actual candles, and model reasoning.', directionFilters())}${performanceSummary()}${siteSignalsPanel()}<div class="signals-layout">${signalsPanel()}<div class="signals-main">${main}${bannerSlot()}</div><div class="signals-context">${item ? scorePanel(item) + compactNews(item.kind === 'signal' ? item.signal.symbol : item.asset.symbol) : ''}</div></div>`
+    return `${viewHeader('Signal workspace', 'Fired entries, candidate scores, actual candles, and model reasoning.', directionFilters())}${performanceSummary()}${siteSignalsPanel()}<div class="signals-layout">${signalsPanel()}<div class="signals-main">${main}${bannerSlot()}</div><div class="signals-context">${item ? scorePanel(item) + compactNews(symbolFor(item)) : ''}</div></div>`
   }
 
   const BANNERS = [
@@ -512,6 +616,55 @@
     if (count) count.textContent = `${filteredNews().length} STORIES`
   }
 
+  function scrollToSignalWorkspace() {
+    requestAnimationFrame(() => {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      document.querySelector('#signal-workspace')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
+    })
+  }
+
+  async function loadSiteSignal(key, force = false, retryOnMismatch = true) {
+    const item = selectionFor(key)
+    if (item?.kind !== 'site' || siteDetailLoading.has(key)) return
+    const signal = item.signal
+    const id = siteKey(signal)
+    const cached = siteDetails.get(id)
+    const age = Date.now() - (siteDetailLoadedAt.get(id) ?? 0)
+    if (!force && cached && cached.hits === signal.hits && age <= 5 * 60_000) return
+    if (!Number.isSafeInteger(signal.sourceId) || signal.sourceId <= 0) {
+      siteDetailErrors.set(id, 'This cached card has no detail identity. Refresh the live signals and select it again.')
+      render()
+      return
+    }
+    siteDetailErrors.delete(id)
+    siteDetailLoading.add(key)
+    render()
+    let retryNeeded = false
+    let mismatch = false
+    try {
+      const detail = await window.t365.getSiteSignal(signal.source, signal.sourceId, signal.side)
+      siteDetails.set(id, detail)
+      siteDetailLoadedAt.set(id, Date.now())
+      const latest = selectionFor(key)
+      mismatch = latest?.kind === 'site' && latest.signal.hits !== detail.hits
+      retryNeeded = retryOnMismatch && mismatch
+      if (mismatch && !retryOnMismatch) siteDetailErrors.set(id, 'The live card has newer target progress. Refresh the chart to retry.')
+    } catch (error) {
+      siteDetailErrors.set(id, error.message)
+    } finally {
+      siteDetailLoading.delete(key)
+      render()
+    }
+    if (retryNeeded) void loadSiteSignal(key, true, false)
+  }
+
+  function revalidateSelectedSiteDetail() {
+    const item = selectionFor(ui.selectedKey)
+    if (item?.kind !== 'site' || !item.detail) return
+    const age = Date.now() - (siteDetailLoadedAt.get(siteKey(item.signal)) ?? 0)
+    if (item.detail.hits !== item.signal.hits || age > 5 * 60_000) void loadSiteSignal(ui.selectedKey, true)
+  }
+
   async function refresh() {
     if (!canUseLiveFeatures()) { showToast('Your trial has ended. Activate T365 Terminal in Settings to resume live scanning.'); return }
     if (refreshInFlight) return
@@ -521,7 +674,7 @@
       appState = await window.t365.refresh()
       showToast(appState.message || 'Local refresh complete.')
     } catch (error) { showToast(`Refresh failed: ${error.message}`) }
-    finally { refreshInFlight = false; render() }
+    finally { refreshInFlight = false; render(); revalidateSelectedSiteDetail() }
   }
 
   async function activateLicense() {
@@ -601,7 +754,18 @@
     const viewButton = event.target.closest('[data-view]')
     if (viewButton) { setView(viewButton.dataset.view); return }
     const keyButton = event.target.closest('[data-key]')
-    if (keyButton) { ui.selectedKey = keyButton.dataset.key; render(); return }
+    if (keyButton) {
+      ui.selectedKey = keyButton.dataset.key
+      if (ui.selectedKey.startsWith('site:')) ui.chartRange = '1h'
+      render()
+      if (ui.selectedKey.startsWith('site:')) {
+        void loadSiteSignal(ui.selectedKey)
+        scrollToSignalWorkspace()
+      }
+      return
+    }
+    const chartRangeButton = event.target.closest('[data-chart-range]')
+    if (chartRangeButton) { ui.chartRange = chartRangeButton.dataset.chartRange; render(); return }
     const filterButton = event.target.closest('[data-filter]')
     if (filterButton) { ui.directionFilter = filterButton.dataset.filter; render(); return }
     const summaryRangeButton = event.target.closest('[data-summary-range]')
@@ -638,6 +802,7 @@
     }
     const action = event.target.closest('[data-action]')?.dataset.action
     if (action === 'refresh') { void refresh(); return }
+    if (action === 'reload-site') { void loadSiteSignal(ui.selectedKey, true); return }
     if (action === 'activate-license') { void activateLicense(); return }
     if (action === 'open-update') { void window.t365.openUpdate().catch(error => showToast(error.message)); return }
     if (action === 'install-update') { void window.t365.installUpdate().catch(error => showToast(error.message)); return }
@@ -671,7 +836,7 @@
   window.t365.onUpdate(info => { updateInfo = info; renderBanners() })
   void window.t365.getUpdateStatus().then(status => { updateStatus = status; renderBanners() }).catch(() => {})
   window.t365.onUpdateStatus(status => { updateStatus = status; renderBanners() })
-  window.t365.onState(state => { appState = state; render() })
+  window.t365.onState(state => { appState = state; render(); revalidateSelectedSiteDetail() })
   window.t365.getState().then(state => { appState = state; render() }).catch(error => {
     appView.innerHTML = `<section class="panel empty-state"><strong>Could not read local state</strong><p>${escapeHtml(error.message)}</p></section>`
   })

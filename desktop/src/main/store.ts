@@ -52,10 +52,22 @@ export class Store {
       const raw = await fs.readFile(this.filePath, 'utf8')
       const parsed = JSON.parse(raw) as AppState
       if (parsed.schemaVersion !== 1) throw new Error(`Unsupported local data version: ${parsed.schemaVersion}`)
-      const migrated = !parsed.trialStartedAt
+      let migrated = !parsed.trialStartedAt
       // Keep the version of the code that is actually running, not whichever
       // version first wrote this file.
       this.state = { ...this.state, ...parsed, appVersion: this.state.appVersion, dataFile: this.filePath }
+      // 1.3.3 and earlier synthesized a 2% stop and had no source identity for
+      // lazy chart loading. Drop those cached cards instead of presenting an
+      // invented level or leaving a card that can never open its real record.
+      const cachedSiteRows = Array.isArray(this.state.site?.open) ? this.state.site.open : []
+      const verifiableSiteRows = cachedSiteRows.filter(signal => (
+        ['alert', 'candidate'].includes(signal.source) && Number.isSafeInteger(signal.sourceId) && signal.sourceId > 0
+      ))
+      if (verifiableSiteRows.length !== cachedSiteRows.length) {
+        this.state.site.open = verifiableSiteRows
+        this.state.site.error = 'Older cached live signals were cleared because their stops and source identities could not be verified. Refresh to load the current records.'
+        migrated = true
+      }
       this.state.license = licenseState(this.state)
       if (migrated) await this.write(this.state)
     } catch (error) {

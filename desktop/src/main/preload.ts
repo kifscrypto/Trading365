@@ -5,6 +5,7 @@ const api: T365Api = {
   getPartners: () => ipcRenderer.invoke('partners:get'),
   getState: () => ipcRenderer.invoke('state:get'),
   refresh: () => ipcRenderer.invoke('state:refresh'),
+  getSiteSignal: (source, sourceId, side) => ipcRenderer.invoke('site:signal', source, sourceId, side),
   toggleWatchlist: symbol => ipcRenderer.invoke('watchlist:toggle', symbol),
   toggleAlert: signalId => ipcRenderer.invoke('alert:toggle', signalId),
   importCalendar: () => ipcRenderer.invoke('calendar:import'),

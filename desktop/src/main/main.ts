@@ -6,7 +6,8 @@ import { PARTNERS } from '../shared/partners'
 import { BANNER_LINKS } from '../shared/banners'
 import { checkForUpdate } from './updates'
 import { autoUpdater } from 'electron-updater'
-import type { AppState, UpdateInfo, UpdateStatus } from '../shared/types'
+import { getSiteSignal } from './site'
+import type { AppState, Direction, SiteSignalSource, UpdateInfo, UpdateStatus } from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
 let store: Store
@@ -63,6 +64,9 @@ function registerIpc(): void {
   ipcMain.handle('partners:get', () => PARTNERS)
   ipcMain.handle('state:get', () => store.getState())
   ipcMain.handle('state:refresh', async () => publish(await service.refreshAll()))
+  ipcMain.handle('site:signal', async (_event, source: SiteSignalSource, sourceId: number, side: Direction) => (
+    getSiteSignal(source, sourceId, side)
+  ))
   ipcMain.handle('watchlist:toggle', async (_event, symbol: string) => publish(await service.toggleWatchlist(symbol)))
   ipcMain.handle('alert:toggle', async (_event, signalId: string) => publish(await service.toggleAlert(signalId)))
   ipcMain.handle('license:activate', async (_event, key: string) => {

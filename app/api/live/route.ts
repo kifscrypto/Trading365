@@ -74,23 +74,23 @@ async function getRegime(sql: SqlClient, book: Book) {
 async function getSignals(sql: SqlClient, book: Book): Promise<{ signals: LiveSignal[]; latestSignalId: number | null }> {
   try {
     const rows = (await sql`
-      SELECT id, symbol, exchange, direction, entry_price, score, triggered_at,
-             tp1_alerted, tp2_alerted, tp3_alerted, closed_at FROM (
-        SELECT (EXTRACT(EPOCH FROM triggered_at) * 1000)::bigint AS id, symbol, exchange,
-               'short'::text AS direction, entry_price, adjusted_score AS score, triggered_at,
-               tp1_alerted, tp2_alerted, tp3_alerted, closed_at
+      SELECT id, source_id, symbol, exchange, direction, entry_price, stop_price, score, triggered_at,
+             tp1_alerted, tp2_alerted, tp3_alerted, tp4_alerted, tp5_alerted, closed_at FROM (
+        SELECT (EXTRACT(EPOCH FROM triggered_at) * 1000)::bigint AS id, id AS source_id, symbol, exchange,
+               'short'::text AS direction, entry_price, stop_price, adjusted_score AS score, triggered_at,
+               tp1_alerted, tp2_alerted, tp3_alerted, tp4_alerted, tp5_alerted, closed_at
         FROM telegram_alerts
         WHERE triggered_at > NOW() - INTERVAL '24 hours' AND (${book} = 'combined' OR ${book} = 'short')
           AND stopped = FALSE
           AND NOT (tp1_alerted AND tp2_alerted AND tp3_alerted AND tp4_alerted AND tp5_alerted)
         UNION ALL
-        SELECT (EXTRACT(EPOCH FROM triggered_at) * 1000)::bigint AS id, symbol, exchange,
-               'long'::text AS direction, entry_price, adjusted_score AS score, triggered_at,
-               tp1_alerted, tp2_alerted, tp3_alerted, closed_at
+        SELECT (EXTRACT(EPOCH FROM triggered_at) * 1000)::bigint AS id, id AS source_id, symbol, exchange,
+               'long'::text AS direction, entry_price, stop_price, adjusted_score AS score, triggered_at,
+               tp1_alerted, tp2_alerted, tp3_alerted, tp4_alerted, tp5_alerted, closed_at
         FROM telegram_alerts_long
         WHERE triggered_at > NOW() - INTERVAL '24 hours' AND (${book} = 'combined' OR ${book} = 'long')
           AND stopped = FALSE
-          AND NOT (tp1_alerted AND tp2_alerted AND tp3_alerted)
+          AND NOT (tp1_alerted AND tp2_alerted AND tp3_alerted AND tp4_alerted AND tp5_alerted)
       ) a
       -- Surface live trades by most-recent ACTIVITY: a fresh fire (no hit yet)
       -- sorts by triggered_at; a trade that just touched a TP has closed_at set
@@ -110,25 +110,31 @@ async function getSignals(sql: SqlClient, book: Book): Promise<{ signals: LiveSi
     `) as Row[]
 
     // Open fires: TP tiers pending until the trade matures (shown in Closed then).
-    const toSignal = (r: Row): LiveSignal => {
+    const toSignal = (r: Row, source: LiveSignal["source"]): LiveSignal => {
       const ms = num(r.id)
+      const stop = num(r.stop_price)
+      const score = num(r.score)
       return {
         id: ms,
+        source,
+        sourceId: num(r.source_id),
         pair: String(r.symbol).replace("USDT", ""),
         exchange: EXCHANGE_LABEL[String(r.exchange)] ?? "OKX",
         direction: (r.direction as string) === "long" ? "long" : "short",
         entry: num(r.entry_price),
+        stop: Number.isFinite(stop) ? stop : null,
         // Live TP state from the monitor's per-trade flags (the fallback path
         // reads scanner_signals, which lacks these → undefined → false).
         tp1: Boolean(r.tp1_alerted), tp2: Boolean(r.tp2_alerted), tp3: Boolean(r.tp3_alerted),
+        tp4: Boolean(r.tp4_alerted), tp5: Boolean(r.tp5_alerted),
         closeResult: null,
-        score: num(r.score),
+        score: Number.isFinite(score) ? score : null,
         time: new Date(ms).toISOString(),
         live: Date.now() - ms < 30 * 60 * 1000,
       }
     }
 
-    const signals: LiveSignal[] = rows.map(toSignal)
+    const signals: LiveSignal[] = rows.map(row => toSignal(row, "alert"))
     if (signals.length > 0) {
       return { signals, latestSignalId: maxRow?.m != null ? num(maxRow.m) : signals[0].id }
     }
@@ -138,8 +144,8 @@ async function getSignals(sql: SqlClient, book: Book): Promise<{ signals: LiveSi
     // Restricted to alert-grade candidates (score >= 7) so the panel never shows
     // sub-threshold 3-6 noise dressed up as signals.
     const fb = (await sql`
-      SELECT (EXTRACT(EPOCH FROM scanned_at) * 1000)::bigint AS id, symbol, exchange, direction,
-             price_at_signal AS entry_price, score, scanned_at
+      SELECT (EXTRACT(EPOCH FROM scanned_at) * 1000)::bigint AS id, id AS source_id,
+             symbol, exchange, direction, price_at_signal AS entry_price, stop_price, score, scanned_at
       FROM scanner_signals
       WHERE scanned_at > NOW() - INTERVAL '24 hours'
         AND score >= 7
@@ -147,7 +153,7 @@ async function getSignals(sql: SqlClient, book: Book): Promise<{ signals: LiveSi
       ORDER BY scanned_at DESC
       LIMIT 10
     `) as Row[]
-    const fbSignals = fb.map(toSignal)
+    const fbSignals = fb.map(row => toSignal(row, "candidate"))
     return { signals: fbSignals, latestSignalId: fbSignals[0]?.id ?? null }
   } catch {
     return { signals: [], latestSignalId: null }
