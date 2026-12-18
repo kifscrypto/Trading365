@@ -1,5 +1,5 @@
 import type {
-  Candle, Direction, SignalStatus, SiteExtreme, SiteFeed, SiteSignal, SiteSignalDetail,
+  Candle, Direction, SignalStatus, SiteExtreme, SiteFeed, SiteResolvedSignal, SiteSignal, SiteSignalDetail,
   SiteSignalSource, SiteStats, SiteStatsRange, SiteWin,
 } from '../shared/types'
 
@@ -12,12 +12,14 @@ import type {
  *   /api/live              -> open signals (what /dashboard renders)
  *   /api/scanner/wins      -> resolved signals that reached a target
  *   /api/desk/stats        -> aggregate receipt outcomes for all summary ranges
+ *   /api/desk/history      -> latest resolved receipts from the public archive
  *   /api/desk/signal       -> lazy chart candles and fire-time reasoning
  */
 const LIVE_URL = 'https://trading365.org/api/live'
 const WINS_URL = 'https://trading365.org/api/scanner/wins'
 const STATS_URL = 'https://trading365.org/api/desk/stats'
 const SIGNAL_URL = 'https://trading365.org/api/desk/signal'
+const HISTORY_URL = 'https://trading365.org/api/desk/history'
 const STATS_RANGES = ['24h', '7d', 'all'] as const
 
 /** The site's fixed target ladder; protective stops come from each stored row. */
@@ -72,6 +74,34 @@ function parseOpen(payload: unknown): SiteSignal[] {
       live: item.live === true,
     }]
   })
+}
+
+function parseHistory(payload: unknown): SiteResolvedSignal[] {
+  const rows = (payload as { signals?: unknown })?.signals
+  if (!Array.isArray(rows)) throw new Error('Invalid history response from trading365.org')
+  return rows.flatMap(row => {
+    const item = row as Record<string, unknown>
+    const signal = parseOpen({ signals: [row] })[0]
+    const status = detailStatus(item.status)
+    if (!signal || status === 'open') return []
+    const targets = priceList(item.targets)
+    return [{
+      ...signal,
+      targets: targets.length ? targets : signal.targets,
+      publicId: typeof item.publicId === 'string' ? item.publicId : signal.id,
+      status,
+      closedAt: typeof item.closedAt === 'string' ? item.closedAt : null,
+      movePct: number(item.movePct),
+    }]
+  })
+}
+
+async function getHistory(): Promise<Pick<SiteFeed, 'history' | 'historyTotal'>> {
+  const payload = await getJson(HISTORY_URL)
+  return {
+    history: parseHistory(payload),
+    historyTotal: number((payload as { total?: unknown })?.total) ?? undefined,
+  }
 }
 
 function parseWins(payload: unknown): SiteWin[] {
@@ -142,13 +172,15 @@ function parseStats(payload: unknown): Record<SiteStatsRange, SiteStats> {
 }
 
 export async function getSiteFeed(): Promise<SiteFeed> {
-  const [liveResult, winsResult, statsResult] = await Promise.allSettled([
-    getJson(LIVE_URL), getJson(WINS_URL), getJson(STATS_URL).then(parseStats),
+  const [liveResult, winsResult, statsResult, historyResult] = await Promise.allSettled([
+    getJson(LIVE_URL), getJson(WINS_URL), getJson(STATS_URL).then(parseStats), getHistory(),
   ])
   const open = liveResult.status === 'fulfilled' ? parseOpen(liveResult.value) : []
   const wins = winsResult.status === 'fulfilled' ? parseWins(winsResult.value) : []
   const stats = statsResult.status === 'fulfilled' ? statsResult.value : undefined
-  const reasons = [liveResult, winsResult, statsResult]
+  const history = historyResult.status === 'fulfilled' ? historyResult.value.history : undefined
+  const historyTotal = historyResult.status === 'fulfilled' ? historyResult.value.historyTotal : undefined
+  const reasons = [liveResult, winsResult, statsResult, historyResult]
     .filter(result => result.status === 'rejected')
     .map(result => (result as PromiseRejectedResult).reason as Error)
     .map(error => error?.message ?? 'unknown error')
@@ -162,6 +194,8 @@ export async function getSiteFeed(): Promise<SiteFeed> {
     : null
   return {
     open,
+    history,
+    historyTotal,
     wins,
     stats,
     regime,

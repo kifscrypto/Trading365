@@ -53,9 +53,9 @@ function publish(state: AppState): AppState {
   return state
 }
 
-function validArticleUrl(value: string): URL {
+function validExternalUrl(value: string): URL {
   const url = new URL(value)
-  const allowed = /(^|\.)(coindesk\.com|cointelegraph\.com)$/i.test(url.hostname)
+  const allowed = /(^|\.)(coindesk\.com|cointelegraph\.com|trading365\.org)$/i.test(url.hostname)
   if (url.protocol !== 'https:' || !allowed) throw new Error('This external link is not allowed.')
   return url
 }
@@ -97,7 +97,7 @@ function registerIpc(): void {
     return { saved: true, path: result.filePath }
   })
   ipcMain.handle('external:open', async (_event, value: string) => {
-    await shell.openExternal(validArticleUrl(value).toString())
+    await shell.openExternal(validExternalUrl(value).toString())
   })
   ipcMain.handle('partner:open', async (_event, partnerId: string) => {
     const partner = PARTNERS.find(item => item.id === partnerId)

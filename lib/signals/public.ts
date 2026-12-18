@@ -503,6 +503,7 @@ export function receiptUrl(publicId: string): string {
 // ── Read layer ──────────────────────────────────────────────────────────────
 export interface Receipt {
   id: number
+  source_id: number
   public_id: string
   origin: ReceiptOrigin
   side: SignalSide
@@ -1119,7 +1120,7 @@ export interface ArchivePage {
  * statement. `COUNT(*) OVER()` returns the filtered total alongside the page, so
  * the pager needs no second query.
  */
-export async function getArchivePage(f: ArchiveFilters): Promise<ArchivePage> {
+export async function getArchivePage(f: ArchiveFilters, throwOnError = false): Promise<ArchivePage> {
   const pageSize = ARCHIVE_PAGE_SIZE
   const offset = (f.page - 1) * pageSize
   // One WHERE fragment, used by both the page query and the empty-page count, so
@@ -1153,6 +1154,7 @@ export async function getArchivePage(f: ArchiveFilters): Promise<ArchivePage> {
     return { rows, total, page: f.page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)) }
   } catch (err) {
     console.error('[signals/public] getArchivePage failed:', err)
+    if (throwOnError) throw err
     return { rows: [], total: 0, page: 1, pageSize, pages: 1 }
   }
 }

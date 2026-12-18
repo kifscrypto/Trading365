@@ -31,7 +31,7 @@ export class Store {
       alertedSignalIds: [],
       assets: [],
       signals: [],
-      site: { open: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null },
+      site: { open: [], history: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null },
       news: [],
       events: [],
       market: emptyMarket,
@@ -59,6 +59,7 @@ export class Store {
       // 1.3.3 and earlier synthesized a 2% stop and had no source identity for
       // lazy chart loading. Drop those cached cards instead of presenting an
       // invented level or leaving a card that can never open its real record.
+      if (!Array.isArray(this.state.site.history)) this.state.site.history = []
       const cachedSiteRows = Array.isArray(this.state.site?.open) ? this.state.site.open : []
       const verifiableSiteRows = cachedSiteRows.filter(signal => (
         ['alert', 'candidate'].includes(signal.source) && Number.isSafeInteger(signal.sourceId) && signal.sourceId > 0

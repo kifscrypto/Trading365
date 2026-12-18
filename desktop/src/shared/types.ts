@@ -163,6 +163,14 @@ export interface SiteSignal {
   live: boolean
 }
 
+/** A resolved public receipt shown in the desktop Resolved archive tab. */
+export interface SiteResolvedSignal extends SiteSignal {
+  publicId: string
+  status: SignalStatus
+  closedAt: string | null
+  movePct: number | null
+}
+
 /** Lazily loaded chart and fire-time reasoning for one mirrored site signal. */
 export interface SiteSignalDetail extends SiteSignal {
   status: SignalStatus
@@ -215,6 +223,9 @@ export interface SiteStats {
 /** Everything the app mirrors from the site's public endpoints. */
 export interface SiteFeed {
   open: SiteSignal[]
+  /** Latest page of resolved public receipts; undefined when its fetch failed. */
+  history?: SiteResolvedSignal[]
+  historyTotal?: number
   wins: SiteWin[]
   stats?: Record<SiteStatsRange, SiteStats>
   regime: string

@@ -99,7 +99,12 @@ export class AppService {
         // does not blank out just because one poll failed. Stats are merged
         // separately because that endpoint can fail while live signals succeed.
         if (siteResult.status === 'fulfilled') {
-          state.site = { ...siteResult.value, stats: siteResult.value.stats ?? state.site.stats }
+          state.site = {
+            ...siteResult.value,
+            stats: siteResult.value.stats ?? state.site.stats,
+            history: siteResult.value.history ?? state.site.history,
+            historyTotal: siteResult.value.historyTotal ?? state.site.historyTotal,
+          }
         } else {
           state.site = { ...state.site, error: (siteResult.reason as Error).message }
         }

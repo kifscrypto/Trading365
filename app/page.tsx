@@ -284,6 +284,10 @@ export default async function HomePage() {
           <BigStats items={statItems} renderedAt={renderedAt} />
         </section>
 
+        {/* The active promotion sits beside the results funnel, where visitors
+            already have signal performance and partner venues in context. */}
+        <PromoBanner />
+
         {/* 5. Latest results. Same query as the archive, just limited — losses
             appear here exactly as winners do. */}
         <section className="mx-auto max-w-7xl px-4 py-8 lg:px-6">
@@ -406,9 +410,8 @@ export default async function HomePage() {
           {/* 6c. Comparisons — brings its own section wrapper */}
           <ComparisonSpotlight />
 
-          {/* Advertiser strip and promo banner — kept, moved below the content */}
+          {/* Advertiser strip remains below the comparison content. */}
           <FeaturedAdvertisers />
-          <PromoBanner />
 
           {/* 6d. Category hubs — five internal links, all preserved */}
           <section className="mx-auto max-w-7xl px-4 py-12 lg:px-6">

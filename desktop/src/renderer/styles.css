@@ -275,6 +275,12 @@ svg { display: block; }
 .perf-sym { display: block; margin-top: 3px; color: var(--dim); font-size: 10px; font-weight: 600; letter-spacing: .02em; }
 .perf-item strong.dim { color: var(--dim); }
 .site-panel { margin-bottom: 16px; overflow: hidden; }
+.site-panel .panel-header { flex-wrap: wrap; }
+.site-panel-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.site-tabs { display: inline-flex; gap: 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); padding: 2px; }
+.site-tab { border: 0; border-radius: 3px; background: transparent; padding: 3px 8px; color: var(--dim); font-size: 9px; font-weight: 600; }
+.site-tab:hover { color: var(--text); }
+.site-tab.is-active { background: var(--panel-hover); color: var(--text); }
 .site-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 1px; background: var(--line); border-top: 1px solid var(--line); }
 .site-row { position: relative; display: flex; flex-direction: column; width: 100%; gap: 9px; border: 0; background: var(--panel); padding: 13px 15px; color: inherit; text-align: left; transition: background-color 140ms ease, box-shadow 140ms ease; }
 .site-row:hover { background: var(--panel-hover); }
@@ -292,7 +298,8 @@ svg { display: block; }
 .site-row-foot { display: flex; align-items: center; width: 100%; gap: 10px; color: var(--dim); font-size: 9px; }
 .site-row-action { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--green); font-weight: 650; }
 .site-row-action svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.site-note { margin: 0; border-top: 1px solid var(--line); padding: 8px 15px; color: var(--dim); font-size: 9px; }
+.site-note { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; margin: 0; border-top: 1px solid var(--line); padding: 8px 15px; color: var(--dim); font-size: 9px; }
+.site-note .text-button { flex: 0 0 auto; }
 .perf-range { display: inline-flex; gap: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 2px; }
 .perf-range-btn { border: 0; border-radius: 4px; background: transparent; padding: 4px 9px; color: var(--dim); font-size: 10px; font-weight: 600; }
 .perf-range-btn:hover { color: var(--text); }

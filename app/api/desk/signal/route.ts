@@ -78,7 +78,7 @@ async function getRow(sql: SqlClient, source: Source, side: Side, id: number): P
              market_condition, triggered_at AS fired_at, closed_at, tp_result, stopped,
              tp1_alerted, tp2_alerted, tp3_alerted, tp4_alerted, tp5_alerted
       FROM telegram_alerts_long
-      WHERE id = ${id} AND triggered_at > NOW() - INTERVAL '24 hours'
+      WHERE id = ${id}
       LIMIT 1
     `
     return (rows[0] as Row | undefined) ?? null
@@ -90,7 +90,17 @@ async function getRow(sql: SqlClient, source: Source, side: Side, id: number): P
            market_condition, triggered_at AS fired_at, closed_at, tp_result, stopped,
            tp1_alerted, tp2_alerted, tp3_alerted, tp4_alerted, tp5_alerted
     FROM telegram_alerts
-    WHERE id = ${id} AND triggered_at > NOW() - INTERVAL '24 hours'
+    WHERE id = ${id}
+    LIMIT 1
+  `
+  return (rows[0] as Row | undefined) ?? null
+}
+
+async function getReceiptRow(sql: SqlClient, side: Side, sourceId: number): Promise<Row | null> {
+  const sourceTable = side === "long" ? "telegram_alerts_long" : "telegram_alerts"
+  const rows = await sql`
+    SELECT * FROM signal_receipts
+    WHERE source_table = ${sourceTable} AND source_id = ${sourceId}
     LIMIT 1
   `
   return (rows[0] as Row | undefined) ?? null
@@ -156,12 +166,22 @@ export async function GET(request: Request) {
   try {
     const sql = neon(process.env.DATABASE_URL!) as SqlClient
     const row = await getRow(sql, source, side, sourceId)
-    if (!row) return NextResponse.json({ error: "This signal is no longer in the live window." }, { status: 404, ...noStore })
+    if (!row) return NextResponse.json({ error: "This signal record could not be found." }, { status: 404, ...noStore })
+    const rawFiredAt = iso(row.fired_at)
+    const receipt = source === "alert" ? await getReceiptRow(sql, side, sourceId) : null
+    const resolvedReceipt = receipt && receipt.status !== "fired" ? receipt : null
+    const inLiveWindow = rawFiredAt !== null && Date.now() - Date.parse(rawFiredAt) < 24 * 3_600_000
+    // Raw alert ids are sequential. Outside the live window, only records that
+    // have resolved into the public receipt archive may be read through this API.
+    if (source === "alert" && !inLiveWindow && !resolvedReceipt) {
+      return NextResponse.json({ error: "This signal record is not public." }, { status: 404, ...noStore })
+    }
 
-    const symbol = String(row.symbol).replace(/USDT$/i, "").toUpperCase()
-    const exchange = String(row.exchange).toLowerCase()
-    const firedAt = iso(row.fired_at)
-    const entry = finite(row.entry_price)
+    const levelRow = resolvedReceipt ?? row
+    const symbol = String(levelRow.symbol).replace(/USDT$/i, "").toUpperCase()
+    const exchange = String(levelRow.exchange).toLowerCase()
+    const firedAt = resolvedReceipt ? iso(resolvedReceipt.fired_at) : rawFiredAt
+    const entry = finite(levelRow.entry_price)
     if (!symbol || !firedAt || entry === null || entry <= 0) {
       return NextResponse.json({ error: "The stored signal is incomplete." }, { status: 422, ...noStore })
     }
@@ -171,20 +191,25 @@ export async function GET(request: Request) {
     ])
     const candles1h = hourlyResult.status === "fulfilled" ? toCandles(hourlyResult.value) : []
     const candles4h = fourHourResult.status === "fulfilled" ? toCandles(fourHourResult.value) : []
-    const targets = TIERS.map(pct => entry * (1 + (side === "short" ? -pct : pct) / 100))
-    const status = statusFor(row, source, firedAt)
+    const targets = resolvedReceipt
+      ? [resolvedReceipt.tp1, resolvedReceipt.tp2, resolvedReceipt.tp3, resolvedReceipt.tp4, resolvedReceipt.tp5]
+        .map(finite).filter((value): value is number => value !== null && value > 0)
+      : TIERS.map(pct => entry * (1 + (side === "short" ? -pct : pct) / 100))
+    const status = resolvedReceipt ? String(resolvedReceipt.status) as Status : statusFor(row, source, firedAt)
     const hits = status.startsWith("tp") ? Number(status.slice(2)) : 0
-    const storedStop = finite(row.stop_price)
+    const storedStop = finite(levelRow.stop_price)
     const stop = storedStop !== null && storedStop > 0 ? storedStop : null
-    const exitPrice = hits ? targets[hits - 1] : status === "sl" ? stop : null
-    const movePct = exitPrice === null ? null : (side === "short" ? entry - exitPrice : exitPrice - entry) / entry * 100
+    const exitPrice = hits ? targets[hits - 1] ?? null : status === "sl" ? stop : null
+    const movePct = resolvedReceipt
+      ? finite(resolvedReceipt.move_pct)
+      : exitPrice === null ? null : (side === "short" ? entry - exitPrice : exitPrice - entry) / entry * 100
     const latestCandle = candles1h.at(-1) ?? candles4h.at(-1)
     const dayAgoCandle = candles1h.length > 24 ? candles1h[candles1h.length - 25] : null
     const currentPrice = latestCandle?.close ?? null
     const change24h = currentPrice !== null && dayAgoCandle?.close
       ? (currentPrice - dayAgoCandle.close) / dayAgoCandle.close * 100
       : null
-    const closedAt = source === "alert" ? iso(row.closed_at) : null
+    const closedAt = resolvedReceipt ? iso(resolvedReceipt.closed_at) : source === "alert" ? iso(row.closed_at) : null
     const storedReasons = reasonKeys(row.signals)
     const setupReasons = source === "candidate" ? storedReasons.filter(key => !ENTRY_REASON_KEYS.has(key)) : storedReasons
     const entryReasons = source === "candidate"
@@ -202,8 +227,8 @@ export async function GET(request: Request) {
       stop,
       targets,
       hits,
-      score: finite(row.score),
-      rawScore: finite(row.raw_score),
+      score: finite(levelRow.score),
+      rawScore: finite(levelRow.raw_score),
       firedAt,
       live: Date.now() - Date.parse(firedAt) < 30 * 60 * 1000,
       status,

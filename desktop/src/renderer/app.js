@@ -7,7 +7,7 @@
   const engineStatus = document.querySelector('#engine-status')
   const engineDot = document.querySelector('#engine-dot')
   const signalCount = document.querySelector('#signal-count')
-  const ui = { view: 'overview', selectedKey: '', directionFilter: 'all', newsQuery: '', newsCategory: 'all', summaryRange: '24h', chartRange: '4h' }
+  const ui = { view: 'overview', selectedKey: '', directionFilter: 'all', newsQuery: '', newsCategory: 'all', summaryRange: '24h', chartRange: '4h', siteFeedTab: 'tracked' }
   const siteDetails = new Map()
   const siteDetailLoadedAt = new Map()
   const siteDetailErrors = new Map()
@@ -88,6 +88,14 @@
       : `site:legacy:${signal.id}`
   }
 
+  function siteDetailMatches(signal, detail) {
+    if (!detail || detail.hits !== signal.hits) return false
+    if (!signal.publicId) return true
+    const signalClosed = signal.closedAt ? Date.parse(signal.closedAt) : null
+    const detailClosed = detail.closedAt ? Date.parse(detail.closedAt) : null
+    return detail.status === signal.status && signalClosed === detailClosed
+  }
+
   function tradeFor(item) {
     if (item?.kind === 'signal') return item.signal
     if (item?.kind === 'site') return item.detail
@@ -112,7 +120,10 @@
       if (signal) return { kind: 'signal', signal, asset: appState.assets.find(asset => asset.symbol === signal.symbol && asset.exchange === signal.exchange) }
     }
     if (key.startsWith('site:')) {
-      const signal = appState.site?.open.find(item => siteKey(item) === key)
+      const tracked = appState.site?.open ?? []
+      const resolved = appState.site?.history ?? []
+      const signals = ui.siteFeedTab === 'resolved' ? [...resolved, ...tracked] : [...tracked, ...resolved]
+      const signal = signals.find(item => siteKey(item) === key)
       if (signal) return { kind: 'site', signal, detail: siteDetails.get(siteKey(signal)) ?? null }
     }
     if (key.startsWith('asset:')) {
@@ -195,7 +206,20 @@
     }
     const width = 760, height = 292, left = 34, right = 76, top = 22, bottom = 34
     const plotWidth = width - left - right, plotHeight = height - top - bottom
-    const points = candles.slice(-60)
+    const candleDuration = range === '1h' ? 3_600_000 : 4 * 3_600_000
+    const firedStamp = trade ? new Date(trade.firedAt).getTime() : null
+    let points = candles.slice(-60)
+    if (trade && Number.isFinite(firedStamp)) {
+      const covered = firedStamp >= candles[0].time && firedStamp <= candles.at(-1).time + candleDuration
+      if (!covered) points = []
+      else {
+        const containingIndex = candles.findIndex(candle => firedStamp < candle.time + candleDuration)
+        const firedIndex = containingIndex >= 0 ? containingIndex : candles.length - 1
+        const start = Math.max(0, Math.min(firedIndex - 30, candles.length - 60))
+        points = candles.slice(start, start + 60)
+      }
+    }
+    if (!points.length) return '<div class="empty-state"><strong>No candles cover this signal</strong><p>The available exchange history does not include the fire-time window. Entry, exits, stop, and stored reasons remain available below.</p></div>'
     const targets = trade?.targets?.filter(Number.isFinite) ?? []
     const levels = trade ? [trade.entry, trade.stop, ...targets].filter(Number.isFinite) : []
     const values = [...points.flatMap(candle => [candle.high, candle.low]), ...levels]
@@ -203,7 +227,6 @@
     const padding = (maximum - minimum || Math.max(maximum * .01, 1)) * .1
     const low = minimum - padding, high = maximum + padding
     const y = value => top + (high - value) * plotHeight / (high - low)
-    const candleDuration = range === '1h' ? 3_600_000 : 4 * 3_600_000
     const firstTime = points[0].time, lastTime = points.at(-1).time
     const domainEnd = lastTime + candleDuration
     const xTime = time => left + (time - firstTime) * plotWidth / Math.max(domainEnd - firstTime, 1)
@@ -269,7 +292,7 @@
     if (site && !trade) {
       const loading = siteDetailLoading.has(ui.selectedKey)
       const error = siteDetailErrors.get(siteKey(summary))
-      return `<section class="panel" id="signal-workspace" aria-labelledby="chart-panel-title"><div class="panel-header"><h2 class="panel-title" id="chart-panel-title">Live signal workspace</h2><span class="panel-meta">4H MODEL · 1H ENTRY</span></div><div class="panel-body"><div class="asset-header"><div class="asset-identity"><span class="asset-dot">${escapeHtml(summary.symbol.slice(0, 2))}</span><div><h3 class="asset-name">${escapeHtml(summary.symbol)}/USDT ${directionBadge(summary.side)}</h3><p class="asset-exchange">${escapeHtml(summary.exchange)} · trading365.org</p></div></div><div class="asset-price"><strong>${formatPrice(summary.entry)}</strong><span>ENTRY</span></div></div><div class="empty-state"><strong>${loading ? 'Loading chart and rationale…' : error ? 'Chart could not be loaded' : 'Signal details unavailable'}</strong><p>${escapeHtml(loading ? 'Fetching the stored entry, targets, reasons, and exchange candles.' : error || 'Refresh the live signals, then select this card again.')}</p>${!loading && error ? '<button class="button" type="button" data-action="reload-site">Try again</button>' : ''}</div></div></section>`
+      return `<section class="panel" id="signal-workspace" aria-labelledby="chart-panel-title"><div class="panel-header"><h2 class="panel-title" id="chart-panel-title">${summary.publicId ? 'Resolved signal workspace' : 'Live signal workspace'}</h2><span class="panel-meta">4H MODEL · 1H ENTRY</span></div><div class="panel-body"><div class="asset-header"><div class="asset-identity"><span class="asset-dot">${escapeHtml(summary.symbol.slice(0, 2))}</span><div><h3 class="asset-name">${escapeHtml(summary.symbol)}/USDT ${directionBadge(summary.side)}</h3><p class="asset-exchange">${escapeHtml(summary.exchange)} · trading365.org</p></div></div><div class="asset-price"><strong>${formatPrice(summary.entry)}</strong><span>ENTRY</span></div></div><div class="empty-state"><strong>${loading ? 'Loading chart and rationale…' : error ? 'Chart could not be loaded' : 'Signal details unavailable'}</strong><p>${escapeHtml(loading ? 'Fetching the stored entry, targets, reasons, and exchange candles.' : error || 'Refresh the live signals, then select this card again.')}</p>${!loading && error ? '<button class="button" type="button" data-action="reload-site">Try again</button>' : ''}</div></div></section>`
     }
     if (!asset && !trade) return ''
     const symbol = trade?.symbol ?? asset.symbol
@@ -281,7 +304,7 @@
     const candles = trade ? range === '1h' ? trade.candles1h : trade.candles4h : asset.candles4h
     const exitPrice = exitFor(trade)
     const hitCount = trade?.status?.startsWith('tp') ? Number(trade.status.slice(2)) : trade?.hits ?? 0
-    const title = site ? candidate ? 'Candidate workspace' : 'Live signal workspace' : trade ? 'Fired signal workspace' : 'Asset workspace'
+    const title = site ? candidate ? 'Candidate workspace' : summary.publicId ? 'Resolved signal workspace' : 'Live signal workspace' : trade ? 'Fired signal workspace' : 'Asset workspace'
     const detailLoading = site && siteDetailLoading.has(ui.selectedKey)
     const detailError = site ? siteDetailErrors.get(siteKey(summary)) : null
     const timeframeButtons = (trade ? ['1h', '4h'] : ['4h']).map(value => {
@@ -289,7 +312,7 @@
       return `<button class="timeframe ${range === value ? 'is-active' : ''}" type="button" data-chart-range="${value}" aria-pressed="${range === value}" ${!available ? 'disabled' : ''}>${value.toUpperCase()}</button>`
     }).join('')
     const riskGrid = trade
-      ? `<div class="risk-grid"><div class="risk-item"><span>${candidate ? 'Reference entry' : 'Entry'}</span><strong>${formatPrice(trade.entry)}</strong></div><div class="risk-item"><span>Protective stop</span><strong class="negative">${formatPrice(trade.stop)}</strong></div><div class="risk-item"><span>${Number.isFinite(exitPrice) ? `Exit · ${trade.status.toUpperCase()}` : 'Next exit'}</span><strong class="positive">${Number.isFinite(exitPrice) ? formatPrice(exitPrice) : trade.targets?.length ? `TP1 · ${formatPrice(trade.targets[0])}` : '—'}</strong></div></div>${full ? `<div class="targets-heading"><span>Planned exits</span><span>${hitCount}/${trade.targets.length} reached</span></div><div class="targets-list">${trade.targets.map((target, index) => `<div class="target ${index < hitCount ? 'is-hit' : ''}"><span>TP${index + 1}${index < hitCount ? ' · HIT' : ''}</span><strong>${formatPrice(target)}</strong></div>`).join('')}</div>` : ''}`
+      ? `<div class="risk-grid"><div class="risk-item"><span>${candidate ? 'Reference entry' : 'Entry'}</span><strong>${formatPrice(trade.entry)}</strong></div><div class="risk-item"><span>Protective stop</span><strong class="negative">${formatPrice(trade.stop)}</strong></div><div class="risk-item"><span>${trade.status === 'expired' ? 'Result · EXPIRED' : Number.isFinite(exitPrice) ? `Exit · ${trade.status.toUpperCase()}` : 'Next exit'}</span><strong class="${trade.status === 'expired' ? 'dim' : trade.status === 'sl' ? 'negative' : 'positive'}">${trade.status === 'expired' ? 'No TP/SL within 48h' : Number.isFinite(exitPrice) ? formatPrice(exitPrice) : trade.targets?.length ? `TP1 · ${formatPrice(trade.targets[0])}` : '—'}</strong></div></div>${full ? `<div class="targets-heading"><span>Planned exits</span><span>${hitCount}/${trade.targets.length} reached</span></div><div class="targets-list">${trade.targets.map((target, index) => `<div class="target ${index < hitCount ? 'is-hit' : ''}"><span>TP${index + 1}${index < hitCount ? ' · HIT' : ''}</span><strong>${formatPrice(target)}</strong></div>`).join('')}</div>` : ''}`
       : `<div class="risk-grid"><div class="risk-item"><span>Funding</span><strong>${formatPercent(asset.funding * 100, 4)}</strong></div><div class="risk-item"><span>Open interest</span><strong>${formatCompact(asset.openInterest)}</strong></div><div class="risk-item"><span>24H volume</span><strong>${formatCompact(asset.volume24h)}</strong></div></div>`
     return `<section class="panel" id="signal-workspace" aria-labelledby="chart-panel-title"><div class="panel-header"><h2 class="panel-title" id="chart-panel-title">${title}</h2><span class="panel-meta">${detailLoading ? 'UPDATING · ' : ''}${range.toUpperCase()} CHART · 4H MODEL · 1H ENTRY</span></div><div class="panel-body">
       <div class="asset-header"><div class="asset-identity"><span class="asset-dot">${escapeHtml(symbol.slice(0, 2))}</span><div><h3 class="asset-name">${escapeHtml(symbol)}/USDT ${trade ? directionBadge(trade.side) : '<span class="badge">Asset</span>'}${candidate ? '<span class="badge badge-gold">Candidate</span>' : ''}</h3><p class="asset-exchange">${escapeHtml(exchange)} · ${site ? 'trading365.org + exchange candles' : 'public provider data'}</p></div></div><div class="asset-price"><strong>${formatPrice(price)}</strong><span class="${(change ?? 0) >= 0 ? 'positive' : 'negative'}">${formatPercent(change)} / 24H</span></div></div>
@@ -384,29 +407,40 @@
   }
 
   function siteSignalsPanel() {
-    const site = appState.site || { open: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null }
+    const site = appState.site || { open: [], history: [], wins: [], regime: 'unknown', lastSignalAt: null, updatedAt: null, error: null }
+    const resolved = ui.siteFeedTab === 'resolved'
+    const history = site.history ?? []
+    const signals = resolved ? history : site.open
     const meta = site.error ? 'LAST KNOWN' : `UPDATED ${relativeTime(site.updatedAt)}`
-    const rows = site.open.map(signal => {
+    const tab = (value, label) => `<button class="site-tab ${ui.siteFeedTab === value ? 'is-active' : ''}" type="button" data-site-tab="${value}" aria-pressed="${ui.siteFeedTab === value}">${label}</button>`
+    const rows = signals.map(signal => {
       const key = siteKey(signal)
       const selected = key === ui.selectedKey
+      const move = resolved ? signal.movePct ?? signalMovePercent(signal) : null
+      const outcome = signal.status === 'sl' ? `Stopped ${formatPercent(move, 1)}` : signal.status === 'expired' ? 'Expired' : `${signal.status?.toUpperCase()} ${formatPercent(move, 1)}`
       const chips = signal.targets.map((target, index) => {
         const hit = index < signal.hits
         return `<span class="tp-chip ${hit ? 'is-hit' : ''}" title="TP${index + 1} ${formatPrice(target)}">TP${index + 1} ${formatPercent((index === 0 ? -1.5 : index === 1 ? -2.5 : index === 2 ? -4 : index === 3 ? -6 : -8) * (signal.side === 'short' ? 1 : -1), 1)}</span>`
       }).join('')
-      return `<button class="site-row ${selected ? 'is-selected' : ''}" type="button" data-key="${escapeHtml(key)}" aria-pressed="${selected}" aria-label="View ${escapeHtml(signal.symbol)} ${signal.side} chart, exits, and rationale">
+      return `<button class="site-row ${selected ? 'is-selected' : ''}" type="button" data-key="${escapeHtml(key)}" aria-pressed="${selected}" aria-label="View ${escapeHtml(signal.symbol)} ${signal.side}${resolved ? ` ${outcome}` : ''} chart, exits, and rationale">
         <span class="site-row-top"><span class="site-pair">${escapeHtml(signal.symbol)}</span>${directionBadge(signal.side)}${signal.source === 'candidate' ? '<span class="badge badge-gold">Candidate</span>' : ''}<span class="site-exchange">${escapeHtml(signal.exchange.toUpperCase())}</span></span>
-        <span class="site-levels"><span><span>Entry</span><strong>${formatPrice(signal.entry)}</strong></span><span><span>Stop</span><strong class="negative">${formatPrice(signal.stop)}</strong></span><span><span>Score</span><strong>${signal.score ?? '—'}/15</strong></span></span>
+        <span class="site-levels"><span><span>Entry</span><strong>${formatPrice(signal.entry)}</strong></span><span><span>Stop</span><strong class="negative">${formatPrice(signal.stop)}</strong></span><span><span>${resolved ? 'Result' : 'Score'}</span><strong class="${resolved ? move === null ? 'dim' : move >= 0 ? 'positive' : 'negative' : ''}">${resolved ? outcome : `${signal.score ?? '—'}/15`}</strong></span></span>
         <span class="site-tps">${chips}</span>
-        <span class="site-row-foot"><span>4H · ${signal.source === 'candidate' ? 'scanned' : 'fired'} ${relativeTime(signal.firedAt)}</span><span>${signal.hits}/5 targets</span><span class="site-row-action">Chart ${icons.arrow}</span></span>
+        <span class="site-row-foot"><span>4H · fired ${relativeTime(signal.firedAt)}</span><span>${resolved ? signal.status === 'expired' ? '48h window expired' : signal.closedAt ? `closed ${relativeTime(signal.closedAt)}` : '—' : `${signal.hits}/5 targets`}</span><span class="site-row-action">Chart ${icons.arrow}</span></span>
       </button>`
     }).join('')
-    const body = site.open.length
+    const emptyTitle = resolved ? 'No resolved receipts available' : 'No tracked signals right now'
+    const emptyCopy = site.error
+      ? `trading365.org could not be reached (${site.error}). The last known signals are shown when available.`
+      : resolved ? 'The public receipt archive has not returned resolved trades yet.' : 'The site scanner has no tracked signals at this moment. It fires when its gates align.'
+    const body = signals.length
       ? `<div class="site-list">${rows}</div>`
-      : `<div class="empty-state"><strong>No open signals right now</strong><p>${escapeHtml(site.error ? `trading365.org could not be reached (${site.error}). The last known signals are shown when available.` : 'The site scanner has no unresolved signals at this moment. It fires when its gates align.')}</p></div>`
-    return `<section class="panel site-panel" aria-label="Live signals from trading365.org">
-      <div class="panel-header"><h2 class="panel-title">Live signals</h2><span class="panel-meta">${site.open.length} OPEN · ${escapeHtml(meta)}</span></div>
+      : `<div class="empty-state"><strong>${emptyTitle}</strong><p>${escapeHtml(emptyCopy)}</p></div>`
+    const count = resolved ? `${signals.length}${site.historyTotal ? ` / ${site.historyTotal}` : ''} RESOLVED` : `${signals.length} TRACKED`
+    return `<section class="panel site-panel" aria-label="Signal receipts from trading365.org">
+      <div class="panel-header"><div class="site-panel-heading"><h2 class="panel-title">${resolved ? 'Resolved signals' : 'Live signals'}</h2><div class="site-tabs" role="group" aria-label="Signal feed">${tab('tracked', 'Tracked')}${tab('resolved', 'Resolved')}</div></div><span class="panel-meta">${count} · ${escapeHtml(meta)}</span></div>
       ${body}
-      <p class="site-note">Select any signal for its chart, entry, exits, stop, and stored rationale · mirrored from trading365.org</p>
+      <div class="site-note"><span>${resolved ? 'Latest resolved receipts in the same order as the web archive.' : 'Tracked includes untouched opens and partial-target trades. Open in the summary means no target or stop yet.'}</span>${resolved ? '<button class="text-button" type="button" data-url="https://trading365.org/signals">Full web archive →</button>' : ''}</div>
     </section>`
   }
 
@@ -630,7 +664,7 @@
     const id = siteKey(signal)
     const cached = siteDetails.get(id)
     const age = Date.now() - (siteDetailLoadedAt.get(id) ?? 0)
-    if (!force && cached && cached.hits === signal.hits && age <= 5 * 60_000) return
+    if (!force && cached && siteDetailMatches(signal, cached) && age <= 5 * 60_000) return
     if (!Number.isSafeInteger(signal.sourceId) || signal.sourceId <= 0) {
       siteDetailErrors.set(id, 'This cached card has no detail identity. Refresh the live signals and select it again.')
       render()
@@ -646,9 +680,9 @@
       siteDetails.set(id, detail)
       siteDetailLoadedAt.set(id, Date.now())
       const latest = selectionFor(key)
-      mismatch = latest?.kind === 'site' && latest.signal.hits !== detail.hits
+      mismatch = latest?.kind === 'site' && !siteDetailMatches(latest.signal, detail)
       retryNeeded = retryOnMismatch && mismatch
-      if (mismatch && !retryOnMismatch) siteDetailErrors.set(id, 'The live card has newer target progress. Refresh the chart to retry.')
+      if (mismatch && !retryOnMismatch) siteDetailErrors.set(id, 'The live card has a newer outcome or target progress. Refresh the chart to retry.')
     } catch (error) {
       siteDetailErrors.set(id, error.message)
     } finally {
@@ -662,7 +696,7 @@
     const item = selectionFor(ui.selectedKey)
     if (item?.kind !== 'site' || !item.detail) return
     const age = Date.now() - (siteDetailLoadedAt.get(siteKey(item.signal)) ?? 0)
-    if (item.detail.hits !== item.signal.hits || age > 5 * 60_000) void loadSiteSignal(ui.selectedKey, true)
+    if (!siteDetailMatches(item.signal, item.detail) || age > 5 * 60_000) void loadSiteSignal(ui.selectedKey, true)
   }
 
   async function refresh() {
@@ -756,7 +790,10 @@
     const keyButton = event.target.closest('[data-key]')
     if (keyButton) {
       ui.selectedKey = keyButton.dataset.key
-      if (ui.selectedKey.startsWith('site:')) ui.chartRange = '1h'
+      if (ui.selectedKey.startsWith('site:')) {
+        const item = selectionFor(ui.selectedKey)
+        ui.chartRange = item?.signal.publicId ? '4h' : '1h'
+      }
       render()
       if (ui.selectedKey.startsWith('site:')) {
         void loadSiteSignal(ui.selectedKey)
@@ -764,6 +801,8 @@
       }
       return
     }
+    const siteTabButton = event.target.closest('[data-site-tab]')
+    if (siteTabButton) { ui.siteFeedTab = siteTabButton.dataset.siteTab; render(); return }
     const chartRangeButton = event.target.closest('[data-chart-range]')
     if (chartRangeButton) { ui.chartRange = chartRangeButton.dataset.chartRange; render(); return }
     const filterButton = event.target.closest('[data-filter]')
